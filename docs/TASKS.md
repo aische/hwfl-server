@@ -4,7 +4,6 @@ Active work only. Archive completed sections to `log/archive/` periodically.
 
 ## Now
 
-- [ ] Phase 1: Workflow + revision upload/import APIs
 - [ ] Phase 1: Workspace + tip upload
 - [ ] Phase 1: Sync `POST /runs` (mock provider) + approve/resume
 - [ ] Phase 1: Cold inspect (meta, spans, redacted snapshot/show)
@@ -18,4 +17,5 @@ Active work only. Archive completed sections to `log/archive/` periodically.
 
 ## Done
 
-Phase 0 archived in [log/archive/tasks-2026-07.md](log/archive/tasks-2026-07.md).
+- [x] Phase 1: Workflow + revision upload/import APIs (2026-07-18)
+- Phase 0 archived in [log/archive/tasks-2026-07.md](log/archive/tasks-2026-07.md).

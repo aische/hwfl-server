@@ -20,7 +20,10 @@ data Config = Config
     cfgBindPort :: Int,
     cfgAuthToken :: Text,
     cfgFixturesDir :: FilePath,
-    cfgSchemaPath :: FilePath
+    cfgSchemaPath :: FilePath,
+    -- | Absolute/relative roots allowed for @source=local_path@ revision import.
+    -- Empty means local_path is disabled.
+    cfgLocalImportRoots :: [FilePath]
   }
   deriving stock (Eq, Show)
 
@@ -37,7 +40,12 @@ loadConfig = do
   authToken <- envOr "HWFL_SERVER_AUTH_TOKEN" "dev-token"
   fixturesDir <- envOr "HWFL_SERVER_FIXTURES_DIR" "fixtures"
   schemaPath <- envOr "HWFL_SERVER_SCHEMA_PATH" ("sql" </> "schema.sql")
+  localRootsRaw <- envOr "HWFL_SERVER_LOCAL_IMPORT_ROOTS" ""
   let (host, port) = parseBind bind
+      localRoots =
+        filter (not . null) $
+          map T.unpack $
+            T.splitOn ":" (T.pack localRootsRaw)
   pure
     Config
       { cfgDataRoot = dataRoot,
@@ -46,7 +54,8 @@ loadConfig = do
         cfgBindPort = port,
         cfgAuthToken = T.pack authToken,
         cfgFixturesDir = fixturesDir,
-        cfgSchemaPath = schemaPath
+        cfgSchemaPath = schemaPath,
+        cfgLocalImportRoots = localRoots
       }
 
 envOr :: String -> String -> IO String

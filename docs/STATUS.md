@@ -4,9 +4,8 @@ Last updated: 2026-07-18
 
 ## Current focus
 
-Phase 0 skeleton is in place. Next: Phase 1 sync run loop (workflow /
-revision upload, workspace tip, `POST /runs` mock, approve/resume, cold
-inspect).
+Phase 1 sync run loop. Workflow + revision upload/import APIs are done.
+Next: workspace tip upload, then sync `POST /runs` (mock) + approve/resume.
 
 ## North star
 
@@ -15,8 +14,9 @@ sandboxes for execution, HTTP + SSE over `Hwfl.Driver`. See [idea.md](idea.md).
 
 ## Done recently
 
-- Phase 0 skeleton (Cabal, health/ready, BlobStore, fixture `driverCheck`)
-- Switched Postgres client from postgresql-simple to **hasql + hasql-pool**
+- Phase 1 (partial): Workflow CRUD + revision import (fixture / local_path /
+  octet-stream upload) + revision `check` via `driverCheck`
+- Phase 0 skeleton; hasql + hasql-pool
 
 ## Blockers
 
@@ -24,9 +24,9 @@ None.
 
 ## Next up
 
-1. Phase 1: Workflow + revision upload/import APIs
-2. Phase 1: Workspace + tip upload
-3. Phase 1: Sync `POST /runs` (mock) + approve/resume + cold inspect
+1. Phase 1: Workspace + tip upload
+2. Phase 1: Sync `POST /runs` (mock) + approve/resume
+3. Phase 1: Cold inspect (meta, spans, redacted snapshot/show)
 
 ## Deferred
 

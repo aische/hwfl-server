@@ -1,4 +1,4 @@
--- | Servant HTTP surface for Phase 0.
+-- | Servant HTTP surface.
 module HwflServer.Api
   ( Api,
     api,
@@ -10,8 +10,10 @@ where
 
 import Control.Monad.IO.Class (liftIO)
 import Data.Aeson (FromJSON (..), ToJSON (..), encode, object, withObject, (.:), (.=))
+import Data.ByteString (ByteString)
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.UUID (UUID)
 import HwflServer.Auth (AuthError (..), requireBearer)
 import HwflServer.BlobStore (BlobStore)
 import HwflServer.Config (Config (..))
@@ -22,6 +24,24 @@ import HwflServer.Hwfl.Bridge
     checkProjectPath,
   )
 import HwflServer.Sandbox (materializeFixture)
+import HwflServer.Workflows
+  ( CreateRevisionRequest (..),
+    CreateWorkflowRequest,
+    SoftDeleteResponse,
+    WorkflowDetail,
+    WorkflowError (..),
+    WorkflowSummary,
+    RevisionResponse,
+    checkRevision,
+    createRevision,
+    createRevisionFromArchive,
+    createWorkflow,
+    getRevision,
+    getWorkflow,
+    listRevisions,
+    listWorkflows,
+    softDeleteWorkflow,
+  )
 import Servant
 import System.Directory (doesDirectoryExist, getPermissions, writable)
 import System.FilePath ((</>))
@@ -83,6 +103,8 @@ data ErrorResponse = ErrorResponse
 instance ToJSON ErrorResponse where
   toJSON r = object ["ok" .= r.erOk, "error" .= r.erError]
 
+type AuthHeader = Header "Authorization" Text
+
 type HealthApi = "health" :> Get '[JSON] HealthResponse
 
 type ReadyApi = "ready" :> Get '[JSON] ReadyResponse
@@ -91,17 +113,43 @@ type CheckApi =
   "api"
     :> "v1"
     :> "check"
-    :> Header "Authorization" Text
+    :> AuthHeader
     :> ReqBody '[JSON] CheckRequest
     :> Post '[JSON] CheckResult
 
-type Api = HealthApi :<|> ReadyApi :<|> CheckApi
+type WorkflowsApi =
+  "api"
+    :> "v1"
+    :> "workflows"
+    :> AuthHeader
+    :> ( ReqBody '[JSON] CreateWorkflowRequest :> Post '[JSON] WorkflowSummary
+           :<|> Get '[JSON] [WorkflowSummary]
+           :<|> Capture "workflow_id" UUID
+             :> ( Get '[JSON] WorkflowDetail
+                    :<|> Delete '[JSON] SoftDeleteResponse
+                    :<|> "revisions"
+                      :> ( ReqBody '[JSON] CreateRevisionRequest :> Post '[JSON] RevisionResponse
+                             :<|> ReqBody '[OctetStream] ByteString :> Post '[JSON] RevisionResponse
+                             :<|> Get '[JSON] [RevisionResponse]
+                             :<|> Capture "revision_id" UUID :> Get '[JSON] RevisionResponse
+                             :<|> Capture "revision_id" UUID
+                               :> "check"
+                               :> Post '[JSON] CheckResult
+                         )
+                )
+       )
+
+type Api = HealthApi :<|> ReadyApi :<|> CheckApi :<|> WorkflowsApi
 
 api :: Proxy Api
 api = Proxy
 
 server :: Env -> Server Api
-server env = health :<|> ready env :<|> checkFixture env
+server env =
+  health
+    :<|> ready env
+    :<|> checkFixture env
+    :<|> workflowsServer env
 
 app :: Env -> Application
 app env = serve api (server env)
@@ -122,32 +170,170 @@ ready env = liftIO $ do
       }
 
 checkFixture :: Env -> Maybe Text -> CheckRequest -> Handler CheckResult
-checkFixture env authHeader req =
+checkFixture env authHeader req = do
+  requireAuth env authHeader
+  liftIO $ do
+    let fixtureDir =
+          env.envConfig.cfgFixturesDir </> T.unpack req.cqFixtureKey
+    exists <- doesDirectoryExist fixtureDir
+    if not exists
+      then
+        pure $
+          CheckFailed
+            CheckErrorBody
+              { ceCode = "not_found",
+                ceMessage = "unknown fixture: " <> req.cqFixtureKey
+              }
+      else do
+        (_blobId, projectDir) <-
+          materializeFixture
+            env.envConfig.cfgDataRoot
+            env.envBlobStore
+            env.envTenantId
+            fixtureDir
+        checkProjectPath projectDir
+
+workflowsServer :: Env -> Maybe Text -> Server WorkflowsApi'sTail
+workflowsServer env authHeader =
+  createWorkflowH
+    :<|> listWorkflowsH
+    :<|> workflowById
+  where
+    -- Type synonym for the tail after AuthHeader is consumed is awkward;
+    -- keep handlers inline.
+    createWorkflowH req = do
+      requireAuth env authHeader
+      result <- liftIO $ createWorkflow env.envDb env.envTenantId req
+      case result of
+        Left err -> throwWorkflowError err
+        Right w -> pure w
+
+    listWorkflowsH = do
+      requireAuth env authHeader
+      liftIO $ listWorkflows env.envDb env.envTenantId
+
+    workflowById workflowId =
+      getWorkflowH
+        :<|> deleteWorkflowH
+        :<|> revisionsH
+      where
+        getWorkflowH = do
+          requireAuth env authHeader
+          result <- liftIO $ getWorkflow env.envDb env.envTenantId workflowId
+          case result of
+            Left err -> throwWorkflowError err
+            Right w -> pure w
+
+        deleteWorkflowH = do
+          requireAuth env authHeader
+          result <- liftIO $ softDeleteWorkflow env.envDb env.envTenantId workflowId
+          case result of
+            Left err -> throwWorkflowError err
+            Right r -> pure r
+
+        revisionsH =
+          createRevJsonH
+            :<|> createRevUploadH
+            :<|> listRevsH
+            :<|> getRevH
+            :<|> checkRevH
+          where
+            createRevJsonH req = do
+              requireAuth env authHeader
+              result <-
+                liftIO $
+                  createRevision
+                    env.envConfig
+                    env.envDb
+                    env.envBlobStore
+                    env.envTenantId
+                    workflowId
+                    req
+              case result of
+                Left err -> throwWorkflowError err
+                Right r -> pure r
+
+            createRevUploadH archive = do
+              requireAuth env authHeader
+              result <-
+                liftIO $
+                  createRevisionFromArchive
+                    env.envDb
+                    env.envBlobStore
+                    env.envTenantId
+                    workflowId
+                    Nothing
+                    archive
+              case result of
+                Left err -> throwWorkflowError err
+                Right r -> pure r
+
+            listRevsH = do
+              requireAuth env authHeader
+              result <- liftIO $ listRevisions env.envDb env.envTenantId workflowId
+              case result of
+                Left err -> throwWorkflowError err
+                Right rs -> pure rs
+
+            getRevH revisionId = do
+              requireAuth env authHeader
+              result <-
+                liftIO $
+                  getRevision env.envDb env.envTenantId workflowId revisionId
+              case result of
+                Left err -> throwWorkflowError err
+                Right r -> pure r
+
+            checkRevH revisionId = do
+              requireAuth env authHeader
+              result <-
+                liftIO $
+                  checkRevision
+                    env.envConfig
+                    env.envDb
+                    env.envBlobStore
+                    env.envTenantId
+                    workflowId
+                    revisionId
+              case result of
+                Left err -> throwWorkflowError err
+                Right r -> pure r
+
+-- Placeholder to document the AuthHeader-stripped workflows API shape.
+type WorkflowsApi'sTail =
+  ReqBody '[JSON] CreateWorkflowRequest :> Post '[JSON] WorkflowSummary
+    :<|> Get '[JSON] [WorkflowSummary]
+    :<|> Capture "workflow_id" UUID
+      :> ( Get '[JSON] WorkflowDetail
+             :<|> Delete '[JSON] SoftDeleteResponse
+             :<|> "revisions"
+               :> ( ReqBody '[JSON] CreateRevisionRequest :> Post '[JSON] RevisionResponse
+                      :<|> ReqBody '[OctetStream] ByteString :> Post '[JSON] RevisionResponse
+                      :<|> Get '[JSON] [RevisionResponse]
+                      :<|> Capture "revision_id" UUID :> Get '[JSON] RevisionResponse
+                      :<|> Capture "revision_id" UUID
+                        :> "check"
+                        :> Post '[JSON] CheckResult
+                  )
+         )
+
+requireAuth :: Env -> Maybe Text -> Handler ()
+requireAuth env authHeader =
   case requireBearer env.envConfig.cfgAuthToken authHeader of
     Left AuthMissing ->
       throwJsonError err401 "unauthorized" "missing Authorization bearer token"
     Left AuthInvalid ->
       throwJsonError err401 "unauthorized" "invalid bearer token"
-    Right () -> liftIO $ do
-      let fixtureDir =
-            env.envConfig.cfgFixturesDir </> T.unpack req.cqFixtureKey
-      exists <- doesDirectoryExist fixtureDir
-      if not exists
-        then
-          pure $
-            CheckFailed
-              CheckErrorBody
-                { ceCode = "not_found",
-                  ceMessage = "unknown fixture: " <> req.cqFixtureKey
-                }
-        else do
-          (_blobId, projectDir) <-
-            materializeFixture
-              env.envConfig.cfgDataRoot
-              env.envBlobStore
-              env.envTenantId
-              fixtureDir
-          checkProjectPath projectDir
+    Right () -> pure ()
+
+throwWorkflowError :: WorkflowError -> Handler a
+throwWorkflowError = \case
+  WorkflowNotFound ->
+    throwJsonError err404 "not_found" "workflow not found"
+  RevisionNotFound ->
+    throwJsonError err404 "not_found" "revision not found"
+  ValidationError code message ->
+    throwJsonError err400 code message
 
 throwJsonError :: ServerError -> Text -> Text -> Handler a
 throwJsonError base code message =
