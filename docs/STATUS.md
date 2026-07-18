@@ -1,20 +1,22 @@
 # Status
 
-Last updated: YYYY-MM-DD
+Last updated: 2026-07-18
 
 ## Current focus
 
-<!-- One or two sentences. What is in flight right now? -->
+Planning complete: architecture + normative specs written from `idea.md`.
+Next: Phase 0 skeleton (Cabal + hwfl path dep + health + migrations +
+BlobStore + `driverCheck` bridge).
 
 ## North star
 
-<!-- Point at idea.md. One paragraph max. -->
-
-See [idea.md](idea.md).
+Remote control plane for hwfl: DB/blobs as system of record, ephemeral
+sandboxes for execution, HTTP + SSE over `Hwfl.Driver`. See [idea.md](idea.md).
 
 ## Done recently
 
--
+- Locked planning decisions (warm sandbox, SSE, FS BlobStore, Phase A auth, …)
+- Wrote [architecture.md](architecture.md) and [spec/](spec/) 00–05
 
 ## Blockers
 
@@ -22,8 +24,13 @@ None.
 
 ## Next up
 
-1.
+1. Phase 0: Cabal package with `../hwfl`, config, health/ready
+2. Postgres `001_init` + local BlobStore
+3. Bridge: fixture revision → `driverCheck`
 
 ## Deferred
 
--
+- In-product workflow editor (Phase 4)
+- Promote subject → Workflow (post-v1)
+- WebSocket, S3 BlobStore, multi-user auth (Phase 3+)
+- Lab experiment APIs (Phase 4)

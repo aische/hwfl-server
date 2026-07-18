@@ -1,32 +1,25 @@
-# Empty project scaffold
+# hwfl-server
 
-Copy this folder into a new repository (or rename it to become the repo).
-Fill `docs/idea.md`, then grow specs and code from there.
+Remote control plane for [hwfl](../hwfl) workflows: HTTP + SSE over
+`Hwfl.Driver`, with Postgres + BlobStore as the durable system of record
+and ephemeral sandboxes for execution.
 
-```bash
-# From a new empty git repo:
-cp -R /path/to/empty-project/docs ./docs
-cp -R /path/to/empty-project/.cursor ./.cursor
-```
+## Docs
 
-## What you get
+| Doc | Role |
+| --- | ---- |
+| [docs/idea.md](docs/idea.md) | Vision / requirements |
+| [docs/architecture.md](docs/architecture.md) | Layers and boundaries |
+| [docs/spec/](docs/spec/) | Normative plan and specs |
+| [docs/STATUS.md](docs/STATUS.md) | Current focus |
+| [docs/TASKS.md](docs/TASKS.md) | Active backlog |
 
-| Path | Role |
-| ---- | ---- |
-| `docs/idea.md` | Vision — fill this first |
-| `docs/STATUS.md` | Current focus (rewrite often) |
-| `docs/TASKS.md` | Active backlog only |
-| `docs/architecture.md` | Layers / boundaries (optional early) |
-| `docs/log/` | Decision / milestone log |
-| `docs/log/archive/` | Completed task batches |
-| `docs/spec/` | Normative specs (add after the idea settles) |
-| `.cursor/rules/` | Always-on doc workflow for agents |
-| `.cursor/skills/` | End-of-session handoff skill |
+## Status
 
-## Kickoff sequence
+Planning complete; implementation not started (Phase 0 next). See
+[docs/STATUS.md](docs/STATUS.md).
 
-1. Write `docs/idea.md` (problem, goals, non-goals).
-2. Sketch `docs/architecture.md` if boundaries matter.
-3. Add files under `docs/spec/` as requirements firm up.
-4. Keep `STATUS.md` / `TASKS.md` as the session entry point.
-5. Say "handoff" (or use the session-handoff skill) when wrapping up.
+## Dependency
+
+hwfl is not on Hackage yet. Use the sibling checkout at `../hwfl`
+([docs/hwfl-reference.md](docs/hwfl-reference.md)).

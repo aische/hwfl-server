@@ -11,6 +11,7 @@ Vision lives in [idea.md](idea.md).
 | [STATUS.md](STATUS.md) | Current focus (rewrite often) |
 | [TASKS.md](TASKS.md) | Active backlog only |
 | [architecture.md](architecture.md) | Layers, components, boundaries |
+| [hwfl-reference.md](hwfl-reference.md) | Local hwfl dependency note |
 | [log/](log/) | Decision / milestone log |
 | [spec/](spec/) | Normative specification |
 

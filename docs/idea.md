@@ -1,9 +1,9 @@
 # hwfl-server — idea / requirements
 
 High-level requirements for the remote control plane that depends on the
-**hwfl** Haskell library. Not a spec: no API routes, schema DDL, or
-implementation phases. Use this to kick off planning in the server repo;
-grow `docs/spec/` afterward.
+**hwfl** Haskell library. Not a full API/schema spec — see
+[architecture.md](architecture.md) and [spec/](spec/) for the normative
+plan.
 
 **Depends on:** hwfl as a library (`Hwfl.Driver` + `Observer` + run-store).
 Pin a git commit / version; treat `Hwfl.Driver` as the contract.
@@ -160,14 +160,19 @@ Auth-gated; no cross-user access to workflows, workspaces, or runs.
 
 ---
 
-## Open questions (for planning)
+## Open questions (resolved 2026-07-18)
 
-- Warm sandbox (keep temp dir while paused) vs always rehydrate from DB
-- Whether nested `meta.invoke` runs appear in the user’s run list or only
-  as parent artifacts
-- First auth model (single-tenant bearer vs full user accounts)
-- Whether “promote subject → Workflow revision” is v1 or later
-- Object storage vs Postgres large objects for early MVP
+See [spec/00-overview.md](spec/00-overview.md) §2 and [log/2026-07.md](log/2026-07.md).
+
+| Topic | Decision |
+| ----- | -------- |
+| Warm sandbox vs always rehydrate | Warm while paused / awaiting_confirm; tear down on finish or idle TTL |
+| Nested `meta.invoke` in run list | Parent artifacts only in v1 |
+| First auth model | Shared bearer + default tenant (Phase A) |
+| Promote subject → Workflow | Post-v1 |
+| Blob storage MVP | Local FS BlobStore behind an interface (not PG large objects) |
+| Live transport | SSE first |
+| Workflow editing MVP | Upload/import revision + read; editor later |
 
 ---
 
