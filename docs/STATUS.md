@@ -4,8 +4,8 @@ Last updated: 2026-07-18
 
 ## Current focus
 
-Phase 1 sync run loop. Workflow + revision upload/import APIs are done.
-Next: workspace tip upload, then sync `POST /runs` (mock) + approve/resume.
+Phase 1 sync run loop. Workflow/revision and workspace/tip APIs are done.
+Next: sync `POST /runs` (mock) + approve/resume, then cold inspect.
 
 ## North star
 
@@ -14,8 +14,8 @@ sandboxes for execution, HTTP + SSE over `Hwfl.Driver`. See [idea.md](idea.md).
 
 ## Done recently
 
-- Phase 1 (partial): Workflow CRUD + revision import (fixture / local_path /
-  octet-stream upload) + revision `check` via `driverCheck`
+- Phase 1: Workspace CRUD + tip upload/download (empty tip = null current)
+- Phase 1: Workflow CRUD + revision import + revision `check`
 - Phase 0 skeleton; hasql + hasql-pool
 
 ## Blockers
@@ -24,9 +24,9 @@ None.
 
 ## Next up
 
-1. Phase 1: Workspace + tip upload
-2. Phase 1: Sync `POST /runs` (mock) + approve/resume
-3. Phase 1: Cold inspect (meta, spans, redacted snapshot/show)
+1. Phase 1: Sync `POST /runs` (mock) + approve/resume
+2. Phase 1: Cold inspect (meta, spans, redacted snapshot/show)
+3. Phase 2: Observer → SSE + job queue + idle sandbox TTL
 
 ## Deferred
 

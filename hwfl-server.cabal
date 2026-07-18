@@ -36,6 +36,7 @@ library
         HwflServer.Hwfl.Bridge
         HwflServer.Sandbox
         HwflServer.Workflows
+        HwflServer.Workspaces
     build-depends:
         base                 ^>=4.18,
         aeson                >=2.0  && <2.3,
@@ -84,6 +85,7 @@ test-suite hwfl-server-test
         HwflServer.BlobStoreSpec
         HwflServer.BridgeSpec
         HwflServer.WorkflowsSpec
+        HwflServer.WorkspacesSpec
     build-depends:
         base,
         bytestring,

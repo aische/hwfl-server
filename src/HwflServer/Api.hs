@@ -42,6 +42,12 @@ import HwflServer.Workflows
     listWorkflows,
     softDeleteWorkflow,
   )
+import HwflServer.Workspaces
+  ( CreateWorkspaceRequest,
+    TipResponse,
+    WorkspaceDetail,
+  )
+import HwflServer.Workspaces qualified as Workspaces
 import Servant
 import System.Directory (doesDirectoryExist, getPermissions, writable)
 import System.FilePath ((</>))
@@ -139,7 +145,24 @@ type WorkflowsApi =
                 )
        )
 
-type Api = HealthApi :<|> ReadyApi :<|> CheckApi :<|> WorkflowsApi
+type WorkspacesApi =
+  "api"
+    :> "v1"
+    :> "workspaces"
+    :> AuthHeader
+    :> ( ReqBody '[JSON] CreateWorkspaceRequest :> Post '[JSON] WorkspaceDetail
+           :<|> Capture "workspace_id" UUID
+             :> ( Get '[JSON] WorkspaceDetail
+                    :<|> Delete '[JSON] Workspaces.SoftDeleteResponse
+                    :<|> "tips"
+                      :> ( ReqBody '[OctetStream] ByteString :> Post '[JSON] TipResponse
+                             :<|> Capture "tip_id" UUID :> Get '[JSON] TipResponse
+                         )
+                    :<|> "download" :> Get '[OctetStream] ByteString
+                )
+       )
+
+type Api = HealthApi :<|> ReadyApi :<|> CheckApi :<|> WorkflowsApi :<|> WorkspacesApi
 
 api :: Proxy Api
 api = Proxy
@@ -150,6 +173,7 @@ server env =
     :<|> ready env
     :<|> checkFixture env
     :<|> workflowsServer env
+    :<|> workspacesServer env
 
 app :: Env -> Application
 app env = serve api (server env)
@@ -326,6 +350,96 @@ requireAuth env authHeader =
       throwJsonError err401 "unauthorized" "invalid bearer token"
     Right () -> pure ()
 
+workspacesServer :: Env -> Maybe Text -> Server WorkspacesApi'sTail
+workspacesServer env authHeader =
+  createWorkspaceH
+    :<|> workspaceById
+  where
+    createWorkspaceH req = do
+      requireAuth env authHeader
+      result <-
+        liftIO $
+          Workspaces.createWorkspace env.envDb env.envTenantId req
+      case result of
+        Left err -> throwWorkspaceError err
+        Right w -> pure w
+
+    workspaceById workspaceId =
+      getWorkspaceH
+        :<|> deleteWorkspaceH
+        :<|> tipsH
+        :<|> downloadH
+      where
+        getWorkspaceH = do
+          requireAuth env authHeader
+          result <-
+            liftIO $
+              Workspaces.getWorkspace env.envDb env.envTenantId workspaceId
+          case result of
+            Left err -> throwWorkspaceError err
+            Right w -> pure w
+
+        deleteWorkspaceH = do
+          requireAuth env authHeader
+          result <-
+            liftIO $
+              Workspaces.softDeleteWorkspace env.envDb env.envTenantId workspaceId
+          case result of
+            Left err -> throwWorkspaceError err
+            Right r -> pure r
+
+        tipsH =
+          createTipH
+            :<|> getTipH
+          where
+            createTipH archive = do
+              requireAuth env authHeader
+              result <-
+                liftIO $
+                  Workspaces.createTipFromArchive
+                    env.envDb
+                    env.envBlobStore
+                    env.envTenantId
+                    workspaceId
+                    archive
+              case result of
+                Left err -> throwWorkspaceError err
+                Right tip -> pure tip
+
+            getTipH tipId = do
+              requireAuth env authHeader
+              result <-
+                liftIO $
+                  Workspaces.getTip env.envDb env.envTenantId workspaceId tipId
+              case result of
+                Left err -> throwWorkspaceError err
+                Right tip -> pure tip
+
+        downloadH = do
+          requireAuth env authHeader
+          result <-
+            liftIO $
+              Workspaces.downloadCurrentTip
+                env.envDb
+                env.envBlobStore
+                env.envTenantId
+                workspaceId
+          case result of
+            Left err -> throwWorkspaceError err
+            Right bytes -> pure bytes
+
+type WorkspacesApi'sTail =
+  ReqBody '[JSON] CreateWorkspaceRequest :> Post '[JSON] WorkspaceDetail
+    :<|> Capture "workspace_id" UUID
+      :> ( Get '[JSON] WorkspaceDetail
+             :<|> Delete '[JSON] Workspaces.SoftDeleteResponse
+             :<|> "tips"
+               :> ( ReqBody '[OctetStream] ByteString :> Post '[JSON] TipResponse
+                      :<|> Capture "tip_id" UUID :> Get '[JSON] TipResponse
+                  )
+             :<|> "download" :> Get '[OctetStream] ByteString
+         )
+
 throwWorkflowError :: WorkflowError -> Handler a
 throwWorkflowError = \case
   WorkflowNotFound ->
@@ -333,6 +447,17 @@ throwWorkflowError = \case
   RevisionNotFound ->
     throwJsonError err404 "not_found" "revision not found"
   ValidationError code message ->
+    throwJsonError err400 code message
+
+throwWorkspaceError :: Workspaces.WorkspaceError -> Handler a
+throwWorkspaceError = \case
+  Workspaces.WorkspaceNotFound ->
+    throwJsonError err404 "not_found" "workspace not found"
+  Workspaces.TipNotFound ->
+    throwJsonError err404 "not_found" "workspace tip not found"
+  Workspaces.NoCurrentTip ->
+    throwJsonError err404 "no_current_tip" "workspace has no current tip"
+  Workspaces.ValidationError code message ->
     throwJsonError err400 code message
 
 throwJsonError :: ServerError -> Text -> Text -> Handler a
