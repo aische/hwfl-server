@@ -13,7 +13,7 @@ import HwflServer.BlobStore (BlobStore, newFsBlobStore)
 import HwflServer.Config (Config (..))
 import HwflServer.Db
   ( Db,
-    TenantId,
+    TenantId (..),
     closeDb,
     connectDb,
     defaultTenantId,
@@ -54,12 +54,18 @@ import HwflServer.Workflows
   )
 import HwflServer.Workspaces
   ( CreateWorkspaceRequest (..),
+    TipFileEntry (..),
+    TipFilesResponse (..),
     TipResponse (..),
     WorkspaceDetail (..),
     createTipFromArchive,
     createWorkspace,
+    downloadCurrentTip,
+    getWorkspace,
+    listTipFiles,
+    readTipFile,
   )
-import HwflServer.Sandbox (packDirectory)
+import HwflServer.Sandbox (ArchiveEntry (..), listArchiveEntries, packDirectory)
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist)
 import System.Environment (lookupEnv)
 import System.FilePath ((</>))
@@ -84,6 +90,126 @@ expectSync = \case
 
 spec :: Spec
 spec = describe "runs (Postgres)" $ do
+  it "archives workspace tip before tear-down after fs.write run" $
+    withDb $ \cfg db store bus tenantId -> do
+      (wid, rid, wsid) <- setupWorkflow cfg db store tenantId "run-write" "write-demo"
+      run <-
+        expectSync
+          =<< createAndStartRun
+            cfg
+            db
+            store
+            bus
+            tenantId
+            CreateRunRequest
+              { crrWorkflowId = wid,
+                crrWorkflowRevisionId = Just rid,
+                crrWorkspaceId = wsid,
+                crrWorkspaceTipId = Nothing,
+                crrInputs = object [],
+                crrMode = "run",
+                crrProvider = "mock",
+                crrSkipCheck = False,
+                crrCost = False,
+                crrAsync = False,
+                crrClientRequestId = Nothing
+              }
+      rrStatus run `shouldBe` "completed"
+      rrSandboxPath run `shouldBe` Nothing
+      let sandboxRoot =
+            cfg.cfgDataRoot
+              </> "sandboxes"
+              </> show (unTenantId tenantId)
+              </> show (rrId run)
+      doesDirectoryExist sandboxRoot `shouldReturn` False
+      detail <- getWorkspace db tenantId wsid
+      tipId <- case detail of
+        Left err -> expectationFailure ("workspace: " <> show err) >> fail "unreachable"
+        Right d -> case wdCurrentTipId d of
+          Nothing -> expectationFailure "expected current tip after write run" >> fail "unreachable"
+          Just tid -> pure tid
+      listed <- listTipFiles db store tenantId wsid tipId
+      case listed of
+        Left err -> expectationFailure ("tip files: " <> show err)
+        Right TipFilesResponse {tfrFiles} -> do
+          let paths = map tfePath tfrFiles
+          paths `shouldContain` ["agent-out.txt"]
+          any (T.isPrefixOf ".hwfl") paths `shouldBe` False
+      contents <- readTipFile db store tenantId wsid tipId ["agent-out.txt"]
+      case contents of
+        Right bytes -> bytes `shouldBe` "coding-agent output"
+        Left err -> expectationFailure ("read tip file: " <> show err)
+      downloaded <- downloadCurrentTip db store tenantId wsid
+      case downloaded of
+        Left err -> expectationFailure ("download: " <> show err)
+        Right archive -> case listArchiveEntries archive of
+          Left err -> expectationFailure ("list archive: " <> show err)
+          Right entries -> do
+            map aePath entries `shouldContain` ["agent-out.txt"]
+            any (\e -> T.isPrefixOf ".hwfl" (T.pack (aePath e))) entries
+              `shouldBe` False
+
+  it "result tip parents the start tip and preserves tip files" $
+    withDb $ \cfg db store bus tenantId -> do
+      (wid, rid, wsid) <- setupWorkflow cfg db store tenantId "run-step" "tip-chain"
+      let tipDir = cfg.cfgDataRoot </> "tip-chain"
+      createDirectoryIfMissing True tipDir
+      BS.writeFile (tipDir </> "a.txt") "A"
+      BS.writeFile (tipDir </> "b.txt") "B"
+      BS.writeFile (tipDir </> "c.txt") "C"
+      archive <- packDirectory tipDir
+      tipResult <- createTipFromArchive db store tenantId wsid archive
+      startTipId <- case tipResult of
+        Left err -> fail ("create tip: " <> show err)
+        Right tip -> pure (tresId tip)
+      paused <-
+        expectSync
+          =<< createAndStartRun
+            cfg
+            db
+            store
+            bus
+            tenantId
+            CreateRunRequest
+              { crrWorkflowId = wid,
+                crrWorkflowRevisionId = Just rid,
+                crrWorkspaceId = wsid,
+                crrWorkspaceTipId = Just startTipId,
+                crrInputs = object [],
+                crrMode = "step",
+                crrProvider = "mock",
+                crrSkipCheck = False,
+                crrCost = False,
+                crrAsync = False,
+                crrClientRequestId = Nothing
+              }
+      final <- case rrStatus paused of
+        "completed" -> pure paused
+        "paused" -> stepUntilDone cfg db store bus tenantId (rrId paused) 20
+        other ->
+          expectationFailure ("expected paused or completed, got: " <> T.unpack other)
+            >> fail "unreachable"
+      rrStatus final `shouldBe` "completed"
+      rrSandboxPath final `shouldBe` Nothing
+      detail <- getWorkspace db tenantId wsid
+      case detail of
+        Left err -> expectationFailure (show err)
+        Right d -> do
+          wdCurrentTipId d `shouldSatisfy` (/= Just startTipId)
+          case wdCurrentTip d of
+            Nothing -> expectationFailure "missing result tip"
+            Just tip -> do
+              tresParentTipId tip `shouldBe` Just startTipId
+              listed <- listTipFiles db store tenantId wsid (tresId tip)
+              case listed of
+                Left err -> expectationFailure (show err)
+                Right TipFilesResponse {tfrFiles} -> do
+                  let paths = map tfePath tfrFiles
+                  paths `shouldContain` ["a.txt"]
+                  paths `shouldContain` ["b.txt"]
+                  paths `shouldContain` ["c.txt"]
+                  any (T.isPrefixOf ".hwfl") paths `shouldBe` False
+
   it "runs a pure fixture to completion with mock provider" $
     withDb $ \cfg db store bus tenantId -> do
       (wid, rid, wsid) <- setupWorkflow cfg db store tenantId "run-pure" "pure-demo"

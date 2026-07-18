@@ -21,7 +21,7 @@ module HwflServer.Runs
   )
 where
 
-import Control.Exception (bracket)
+import Control.Exception (SomeException, bracket, try)
 import Control.Monad (when)
 import Data.Aeson (FromJSON (..), ToJSON (..), object, withObject, (.:), (.:?), (.=))
 import Data.Aeson qualified as Aeson
@@ -83,9 +83,11 @@ import HwflServer.Jobs
 import HwflServer.Sandbox
   ( WarmSandbox (..),
     ensureWarmRunSandbox,
+    packWorkspaceTipArchive,
     restoreRunStoreArtifacts,
     tearDownSandbox,
   )
+import HwflServer.Workspaces (TipResponse (..), createTipFromArchiveWithParent)
 import System.Directory
   ( createDirectoryIfMissing,
     doesDirectoryExist,
@@ -971,7 +973,8 @@ finalizeDriverError db store tenant row warm err = do
         DeModule {} -> "check_failed"
       message = renderDriverError err
   _ <- checkpointArtifacts db store tenant warm row
-  tearDownSandbox warm.wsRoot
+  tipOk <- persistTerminalWorkspaceTip db store tenant row warm
+  when tipOk $ tearDownSandbox warm.wsRoot
   updated <-
     runSession db $
       Session.statement
@@ -983,7 +986,7 @@ finalizeDriverError db store tenant row warm err = do
           Nothing :: Maybe Text,
           Nothing :: Maybe Text,
           Just (object ["error" .= message]),
-          Nothing :: Maybe Text,
+          if tipOk then Nothing else Just (T.pack warm.wsRoot),
           True
         )
         finalizeRunStatement
@@ -1014,9 +1017,11 @@ finalizeOutcome db store tenant row warm outcome = do
         Nothing -> (Nothing, Nothing)
       terminal = status `elem` ["completed", "failed", "cancelled"]
   _ <- checkpointArtifacts db store tenant warm row {rowHwflRunId = Just hwflRunId}
-  if terminal
-    then tearDownSandbox warm.wsRoot
-    else pure ()
+  tipOk <-
+    if terminal
+      then persistTerminalWorkspaceTip db store tenant row warm
+      else pure True
+  when (terminal && tipOk) $ tearDownSandbox warm.wsRoot
   updated <-
     runSession db $
       Session.statement
@@ -1028,7 +1033,7 @@ finalizeOutcome db store tenant row warm outcome = do
           confirmTitle,
           confirmDetail,
           summary,
-          if terminal then Nothing else Just (T.pack warm.wsRoot),
+          if terminal && tipOk then Nothing else Just (T.pack warm.wsRoot),
           terminal
         )
         finalizeRunStatement
@@ -1041,6 +1046,44 @@ finalizeOutcome db store tenant row warm outcome = do
   pure $ case updated of
     Nothing -> Left RunNotFound
     Just r -> Right (rowToResponse r {rowHwflRunId = Just hwflRunId})
+
+-- | Pack the warm workspace into a new tip (excluding @.hwfl/@), link it as
+-- @result_workspace_tip_id@ / current tip, then report whether tear-down is
+-- safe. On pack/DB failure returns False so the sandbox stays on disk.
+persistTerminalWorkspaceTip ::
+  Db ->
+  BlobStore ->
+  TenantId ->
+  RunRow ->
+  WarmSandbox ->
+  IO Bool
+persistTerminalWorkspaceTip db store tenant row warm = do
+  packed <- try @SomeException (packWorkspaceTipArchive warm.wsWorkspaceDir)
+  case packed of
+    Left _ -> pure False
+    Right archive -> do
+      tipResult <-
+        try @SomeException $
+          createTipFromArchiveWithParent
+            db
+            store
+            tenant
+            row.rowWorkspaceId
+            row.rowWorkspaceTipId
+            archive
+      case tipResult of
+        Left _ -> pure False
+        Right (Left _) -> pure False
+        Right (Right tip) -> do
+          linkResult <-
+            try @SomeException $
+              runSession db $
+                Session.statement
+                  (unTenantId tenant, row.rowId, tip.tresId)
+                  setResultWorkspaceTipStatement
+          case linkResult of
+            Left _ -> pure False
+            Right () -> pure True
 
 -- | Persist meta / snapshot / spans into BlobStore and update run pointers.
 checkpointArtifacts ::
@@ -1459,6 +1502,17 @@ setHwflRunIdStatement =
     ( ((\(a, _, _) -> a) >$< E.param (E.nonNullable E.uuid))
         <> ((\(_, b, _) -> b) >$< E.param (E.nonNullable E.uuid))
         <> ((\(_, _, c) -> c) >$< E.param (E.nonNullable E.text))
+    )
+    D.noResult
+
+setResultWorkspaceTipStatement :: Statement.Statement (UUID, UUID, UUID) ()
+setResultWorkspaceTipStatement =
+  Statement.preparable
+    "UPDATE runs SET result_workspace_tip_id = $3, updated_at = now() \
+    \WHERE tenant_id = $1 AND id = $2"
+    ( ((\(a, _, _) -> a) >$< E.param (E.nonNullable E.uuid))
+        <> ((\(_, b, _) -> b) >$< E.param (E.nonNullable E.uuid))
+        <> ((\(_, _, c) -> c) >$< E.param (E.nonNullable E.uuid))
     )
     D.noResult
 

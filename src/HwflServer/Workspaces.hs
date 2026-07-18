@@ -17,6 +17,7 @@ module HwflServer.Workspaces
     getWorkspace,
     softDeleteWorkspace,
     createTipFromArchive,
+    createTipFromArchiveWithParent,
     getTip,
     downloadCurrentTip,
     listTipFiles,
@@ -282,6 +283,29 @@ createTipFromArchive db store tenant workspaceId archive = do
   case mRow of
     Nothing -> pure (Left WorkspaceNotFound)
     Just row ->
+      createTipFromArchiveWithParent
+        db
+        store
+        tenant
+        workspaceId
+        row.wrCurrentTipId
+        archive
+
+-- | Insert a tip blob with an explicit parent (e.g. the tip a run started from).
+-- Also advances @workspaces.current_tip_id@.
+createTipFromArchiveWithParent ::
+  Db ->
+  BlobStore ->
+  TenantId ->
+  UUID ->
+  Maybe UUID ->
+  ByteString ->
+  IO (Either WorkspaceError TipResponse)
+createTipFromArchiveWithParent db store tenant workspaceId parentTipId archive = do
+  owned <- workspaceOwned db tenant workspaceId
+  if not owned
+    then pure (Left WorkspaceNotFound)
+    else
       if BS.null archive
         then pure (Left (ValidationError "empty_archive" "uploaded archive is empty"))
         else do
@@ -293,7 +317,7 @@ createTipFromArchive db store tenant workspaceId archive = do
                   ( unTenantId tenant,
                     workspaceId,
                     unBlobId blobId,
-                    row.wrCurrentTipId
+                    parentTipId
                   )
                   insertTipStatement
               Session.statement

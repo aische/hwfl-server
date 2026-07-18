@@ -4,8 +4,8 @@ Last updated: 2026-07-18
 
 ## Current focus
 
-Archive workspace tip **before** sandbox tear-down on terminal runs
-(so generated trees survive and are downloadable). Then Phase 3.
+Phase 3: Users / API keys, caps, GC. Optional follow-up: discard/GC of
+stranded warm sandboxes left when tip pack fails or the process crashes.
 
 ## North star
 
@@ -14,6 +14,9 @@ sandboxes for execution, HTTP + SSE over `Hwfl.Driver`. See [idea.md](idea.md).
 
 ## Done recently
 
+- Tip-before-teardown: terminal runs pack workspace → tip (+ exclude
+  `.hwfl/`), set `result_workspace_tip_id` / `current_tip_id`, then tear
+  down; keep sandbox if pack/DB fails
 - Global `HWFL_SERVER_MODEL_CATALOG` with revision-local override
 - UI gaps: workspaces list, tip browse, `POST /runs/:id/step`
 - Phase 2: ObserverBus + SSE; async runs; idle sandbox TTL
@@ -21,12 +24,11 @@ sandboxes for execution, HTTP + SSE over `Hwfl.Driver`. See [idea.md](idea.md).
 
 ## Blockers
 
-None. Gap: terminal runs delete the sandbox without packing a tip.
+None.
 
 ## Next up
 
-1. Tip-before-teardown (`finalizeOutcome` / `finalizeDriverError`); keep
-   sandbox if pack fails; follow-up: discard stalled sandboxes
+1. Discard / GC stranded warm sandboxes (operator discard or sweeper)
 2. Phase 3: Users / API keys, caps, GC
 3. Phase 4 + optional (see TASKS)
 

@@ -5,6 +5,7 @@ module HwflServer.Sandbox
     restoreRunStoreArtifacts,
     tearDownSandbox,
     packDirectory,
+    packWorkspaceTipArchive,
     extractArchive,
     listArchiveEntries,
     readArchiveFile,
@@ -156,6 +157,12 @@ packDirectory root = do
   entries <- Tar.pack root =<< listRelative root
   pure (LBS.toStrict (Tar.write entries))
 
+-- | Pack a warm workspace for tip persistence, omitting @.hwfl/@ run-store data.
+packWorkspaceTipArchive :: FilePath -> IO ByteString
+packWorkspaceTipArchive root = do
+  entries <- Tar.pack root =<< listRelativeFiltered (not . isHwflRelative) root
+  pure (LBS.toStrict (Tar.write entries))
+
 extractArchive :: ByteString -> FilePath -> IO ()
 extractArchive archive dest = do
   createDirectoryIfMissing True dest
@@ -230,7 +237,12 @@ sanitizeArchivePath raw =
     unsafe p = p == ".." || p == "/" || p == "\\"
 
 listRelative :: FilePath -> IO [FilePath]
-listRelative root = go ""
+listRelative = listRelativeFiltered (const True)
+
+-- | List files under @root@ as paths relative to root, keeping only entries
+-- for which @keep@ is true (directories that fail @keep@ are not descended).
+listRelativeFiltered :: (FilePath -> Bool) -> FilePath -> IO [FilePath]
+listRelativeFiltered keep root = go ""
   where
     go rel = do
       let absPath = if null rel then root else root </> rel
@@ -240,9 +252,19 @@ listRelative root = go ""
           ( \name -> do
               let childRel = if null rel then name else rel </> name
                   childAbs = root </> childRel
-              isDir <- doesDirectoryExist childAbs
-              if isDir
-                then go childRel
-                else pure [childRel]
+              if not (keep childRel)
+                then pure []
+                else do
+                  isDir <- doesDirectoryExist childAbs
+                  if isDir
+                    then go childRel
+                    else pure [childRel]
           )
           names
+
+-- | True when the relative path is under @.hwfl/@ (run-store).
+isHwflRelative :: FilePath -> Bool
+isHwflRelative rel =
+  case splitDirectories rel of
+    (".hwfl" : _) -> True
+    _ -> False

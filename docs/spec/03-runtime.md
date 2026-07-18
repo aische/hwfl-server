@@ -80,9 +80,10 @@ Order is mandatory for intentional terminal finishes:
 
 1. Ensure latest snapshot/spans blobs are durable.
 2. Pack workspace tree → new `workspace_tips` row / blob; set
-   `runs.workspace_tip_id` and `workspaces.current_tip_id` (parent =
-   tip the run started from, if any). Prefer omitting `.hwfl/` from the
-   tip archive.
+   `runs.result_workspace_tip_id` and `workspaces.current_tip_id`
+   (parent = tip the run started from / `runs.workspace_tip_id`, if
+   any). Prefer omitting `.hwfl/` from the tip archive. Do not overwrite
+   the start pin `workspace_tip_id`.
 3. **Only after** tip persistence succeeds: delete sandbox directory and
    set `sandbox_path = NULL`.
 
