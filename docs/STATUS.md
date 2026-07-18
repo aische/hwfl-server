@@ -15,11 +15,8 @@ sandboxes for execution, HTTP + SSE over `Hwfl.Driver`. See [idea.md](idea.md).
 
 ## Done recently
 
-- Phase 0: Cabal package + path dep on `../hwfl`
-- Config, `DATA_ROOT`, health/ready, bearer auth
-- `sql/schema.sql` + seed default tenant (wipe/re-apply)
-- Local FS BlobStore + sandbox materialize (tar ↔ blobs)
-- `POST /api/v1/check` fixture → `driverCheck` bridge
+- Phase 0 skeleton (Cabal, health/ready, BlobStore, fixture `driverCheck`)
+- Switched Postgres client from postgresql-simple to **hasql + hasql-pool**
 
 ## Blockers
 

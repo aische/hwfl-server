@@ -1,9 +1,10 @@
--- | Postgres connection and early-dev schema apply (wipe + re-apply).
+-- | Postgres access via hasql (pooled connections).
 module HwflServer.Db
   ( Db (..),
     TenantId (..),
     connectDb,
     closeDb,
+    runSession,
     ensureSchema,
     defaultTenantId,
     pingDb,
@@ -11,63 +12,96 @@ module HwflServer.Db
 where
 
 import Data.ByteString qualified as BS
+import Data.Int (Int32)
 import Data.Text (Text)
 import Data.Text.Encoding qualified as TE
 import Data.UUID (UUID)
-import Database.PostgreSQL.Simple
-  ( Connection,
-    Only (..),
-    close,
-    connectPostgreSQL,
-    execute_,
-    query,
-    query_,
-  )
-import Database.PostgreSQL.Simple.Types (Query (..))
+import Hasql.Connection.Settings qualified as Settings
+import Hasql.Decoders qualified as D
+import Hasql.Encoders qualified as E
+import Hasql.Pool (Pool, UsageError)
+import Hasql.Pool qualified as Pool
+import Hasql.Pool.Config qualified as PoolConfig
+import Hasql.Session (Session)
+import Hasql.Session qualified as Session
+import Hasql.Statement qualified as Statement
 
 newtype TenantId = TenantId {unTenantId :: UUID}
   deriving stock (Eq, Show)
 
 data Db = Db
-  { dbConn :: Connection
+  { dbPool :: Pool
   }
 
+-- | Build a small connection pool from a Postgres URI / keyword string.
 connectDb :: Text -> IO Db
-connectDb url = Db <$> connectPostgreSQL (TE.encodeUtf8 url)
+connectDb url = do
+  let connSettings = Settings.connectionString url
+      poolConfig =
+        PoolConfig.settings
+          [ PoolConfig.size 10,
+            PoolConfig.staticConnectionSettings connSettings
+          ]
+  pool <- Pool.acquire poolConfig
+  -- Fail fast if the database is unreachable.
+  _ <- runSession (Db pool) (pure ())
+  pure (Db pool)
 
 closeDb :: Db -> IO ()
-closeDb db = close db.dbConn
+closeDb db = Pool.release db.dbPool
+
+runSession :: Db -> Session a -> IO a
+runSession db session = do
+  result <- Pool.use db.dbPool session
+  case result of
+    Left err -> fail (formatUsageError err)
+    Right value -> pure value
+
+formatUsageError :: UsageError -> String
+formatUsageError = show
 
 -- | Apply @sql/schema.sql@ once when the @tenants@ table is missing.
 ensureSchema :: Db -> FilePath -> IO ()
 ensureSchema db schemaPath = do
-  [[exists]] <-
-    query_
-      db.dbConn
-      "SELECT EXISTS (\
-      \  SELECT 1 FROM information_schema.tables \
-      \  WHERE table_schema = 'public' AND table_name = 'tenants'\
-      \)"
+  exists <- runSession db (Session.statement () tenantsExistsStatement)
   if exists
     then pure ()
     else do
-      sql <- BS.readFile schemaPath
-      _ <- execute_ db.dbConn (Query sql)
-      pure ()
+      sql <- TE.decodeUtf8 <$> BS.readFile schemaPath
+      runSession db (Session.script sql)
 
 pingDb :: Db -> IO Bool
 pingDb db = do
-  [[one]] <- query_ db.dbConn "SELECT 1" :: IO [[Int]]
+  one <- runSession db (Session.statement () pingStatement)
   pure (one == 1)
 
 defaultTenantId :: Db -> IO TenantId
 defaultTenantId db = do
-  rows <-
-    query
-      db.dbConn
-      "SELECT id FROM tenants WHERE slug = ? AND deleted_at IS NULL"
-      (Only ("default" :: Text)) ::
-      IO [Only UUID]
-  case rows of
-    [Only tid] -> pure (TenantId tid)
-    _ -> fail "default tenant not found; apply sql/schema.sql"
+  tid <-
+    runSession db $
+      Session.statement ("default" :: Text) defaultTenantStatement
+  pure (TenantId tid)
+
+tenantsExistsStatement :: Statement.Statement () Bool
+tenantsExistsStatement =
+  Statement.preparable
+    "SELECT EXISTS (\
+    \  SELECT 1 FROM information_schema.tables \
+    \  WHERE table_schema = 'public' AND table_name = 'tenants'\
+    \)"
+    E.noParams
+    (D.singleRow (D.column (D.nonNullable D.bool)))
+
+pingStatement :: Statement.Statement () Int32
+pingStatement =
+  Statement.preparable
+    "SELECT 1"
+    E.noParams
+    (D.singleRow (D.column (D.nonNullable D.int4)))
+
+defaultTenantStatement :: Statement.Statement Text UUID
+defaultTenantStatement =
+  Statement.preparable
+    "SELECT id FROM tenants WHERE slug = $1 AND deleted_at IS NULL"
+    (E.param (E.nonNullable E.text))
+    (D.singleRow (D.column (D.nonNullable D.uuid)))
