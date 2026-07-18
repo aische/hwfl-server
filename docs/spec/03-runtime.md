@@ -76,10 +76,21 @@ format.
 
 ### 2.3 Tear-down
 
-1. Optionally pack workspace tree → new `workspace_tips` row / blob;
-   set `result_workspace_tip_id` / `current_tip_id` per policy.
-2. Ensure latest snapshot/spans blobs are durable.
-3. Delete sandbox directory; set `sandbox_path = NULL`.
+Order is mandatory for intentional terminal finishes:
+
+1. Ensure latest snapshot/spans blobs are durable.
+2. Pack workspace tree → new `workspace_tips` row / blob; set
+   `runs.workspace_tip_id` and `workspaces.current_tip_id` (parent =
+   tip the run started from, if any). Prefer omitting `.hwfl/` from the
+   tip archive.
+3. **Only after** tip persistence succeeds: delete sandbox directory and
+   set `sandbox_path = NULL`.
+
+If packing or tip insert fails, leave the sandbox and `sandbox_path`
+intact so the tree can be recovered or discarded later. Process crash
+before tip pack likewise leaves the warm root on disk. Operator discard
+/ GC of stranded sandboxes is separate from tip lifecycle (tips stay
+until explicit tip GC).
 
 ### 2.4 Concurrency
 
