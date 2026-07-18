@@ -1,0 +1,15 @@
+services:
+    postgres:
+        image: postgres:16
+        container_name: hwfl-server-postgres
+        environment:
+            POSTGRES_USER: hwfl
+            POSTGRES_PASSWORD: hwfl
+            POSTGRES_DB: hwfl_server
+        ports:
+            - "5433:5432"
+        volumes:
+            - hwfl_server_pg:/var/lib/postgresql/data
+
+volumes:
+    hwfl_server_pg:
