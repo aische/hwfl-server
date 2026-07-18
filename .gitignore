@@ -1,0 +1,9 @@
+dist-newstyle/
+*.hi
+*.o
+.ghc.environment.*
+.DS_Store
+.env
+dumps/
+tmp/
+.hwfl/
