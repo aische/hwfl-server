@@ -1,3 +1,5 @@
+{-# OPTIONS_GHC -Wno-unused-top-binds #-}
+
 -- | Fan-out of hwfl Observer events to SSE subscribers (STM broadcast).
 module HwflServer.Hwfl.ObserverBus
   ( ObserverBus,
@@ -26,6 +28,7 @@ import Control.Concurrent.STM
 import Data.Aeson (ToJSON (..), encode, object, (.=))
 import Data.Aeson qualified as Aeson
 import Data.ByteString.Lazy qualified as LBS
+import Data.Foldable (for_)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Text (Text)
@@ -92,9 +95,7 @@ publish (ObserverBus var) ev = atomically $ do
 busObserver :: ObserverBus -> UUID -> Text -> Observer
 busObserver bus runId hwflRunId ev = do
   at <- getCurrentTime
-  case obsToLive at runId hwflRunId ev of
-    Nothing -> pure ()
-    Just live -> publish bus live
+  for_ (obsToLive at runId hwflRunId ev) (publish bus)
 
 obsToLive :: UTCTime -> UUID -> Text -> ObsEvent -> Maybe LiveEvent
 obsToLive at runId hwflRunId = \case
