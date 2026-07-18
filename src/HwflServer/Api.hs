@@ -67,7 +67,7 @@ data Env = Env
     envTenantId :: TenantId
   }
 
-data HealthResponse = HealthResponse
+newtype HealthResponse = HealthResponse
   { hrStatus :: Text
   }
   deriving stock (Eq, Show)
@@ -90,7 +90,7 @@ instance ToJSON ReadyResponse where
         "data_root_writable" .= r.rrDataRootWritable
       ]
 
-data CheckRequest = CheckRequest
+newtype CheckRequest = CheckRequest
   { cqFixtureKey :: Text
   }
   deriving stock (Eq, Show)
