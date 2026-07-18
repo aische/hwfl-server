@@ -1,0 +1,59 @@
+-- | Environment configuration for hwfl-server.
+module HwflServer.Config
+  ( Config (..),
+    loadConfig,
+  )
+where
+
+import Configuration.Dotenv (defaultConfig, loadFile)
+import Control.Exception (try)
+import Data.Maybe (fromMaybe)
+import Data.Text (Text)
+import Data.Text qualified as T
+import System.Environment (lookupEnv)
+import System.FilePath ((</>))
+
+data Config = Config
+  { cfgDataRoot :: FilePath,
+    cfgDatabaseUrl :: Text,
+    cfgBindHost :: String,
+    cfgBindPort :: Int,
+    cfgAuthToken :: Text,
+    cfgFixturesDir :: FilePath,
+    cfgSchemaPath :: FilePath
+  }
+  deriving stock (Eq, Show)
+
+-- | Load optional @.env@ then read process environment.
+loadConfig :: IO Config
+loadConfig = do
+  _ <- try @IOError (loadFile defaultConfig)
+  dataRoot <- envOr "HWFL_SERVER_DATA_ROOT" "data"
+  databaseUrl <-
+    envOr
+      "HWFL_SERVER_DATABASE_URL"
+      "postgres://hwfl:hwfl@localhost:5433/hwfl_server"
+  bind <- envOr "HWFL_SERVER_BIND" "127.0.0.1:8080"
+  authToken <- envOr "HWFL_SERVER_AUTH_TOKEN" "dev-token"
+  fixturesDir <- envOr "HWFL_SERVER_FIXTURES_DIR" "fixtures"
+  schemaPath <- envOr "HWFL_SERVER_SCHEMA_PATH" ("sql" </> "schema.sql")
+  let (host, port) = parseBind bind
+  pure
+    Config
+      { cfgDataRoot = dataRoot,
+        cfgDatabaseUrl = T.pack databaseUrl,
+        cfgBindHost = host,
+        cfgBindPort = port,
+        cfgAuthToken = T.pack authToken,
+        cfgFixturesDir = fixturesDir,
+        cfgSchemaPath = schemaPath
+      }
+
+envOr :: String -> String -> IO String
+envOr key fallback = fromMaybe fallback <$> lookupEnv key
+
+parseBind :: String -> (String, Int)
+parseBind s =
+  case break (== ':') s of
+    (host, ':' : portStr) | [(port, "")] <- reads portStr -> (host, port)
+    _ -> ("127.0.0.1", 8080)

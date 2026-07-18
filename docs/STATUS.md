@@ -4,9 +4,9 @@ Last updated: 2026-07-18
 
 ## Current focus
 
-Planning complete: architecture + normative specs written from `idea.md`.
-Next: Phase 0 skeleton (Cabal + hwfl path dep + health + `sql/schema.sql` +
-BlobStore + `driverCheck` bridge).
+Phase 0 skeleton is in place. Next: Phase 1 sync run loop (workflow /
+revision upload, workspace tip, `POST /runs` mock, approve/resume, cold
+inspect).
 
 ## North star
 
@@ -15,9 +15,11 @@ sandboxes for execution, HTTP + SSE over `Hwfl.Driver`. See [idea.md](idea.md).
 
 ## Done recently
 
-- Locked planning decisions (warm sandbox, SSE, FS BlobStore, Phase A auth, …)
-- Wrote [architecture.md](architecture.md) and [spec/](spec/) 00–05
-- Early DB: wipe volume + re-apply `sql/schema.sql` (no migration runner)
+- Phase 0: Cabal package + path dep on `../hwfl`
+- Config, `DATA_ROOT`, health/ready, bearer auth
+- `sql/schema.sql` + seed default tenant (wipe/re-apply)
+- Local FS BlobStore + sandbox materialize (tar ↔ blobs)
+- `POST /api/v1/check` fixture → `driverCheck` bridge
 
 ## Blockers
 
@@ -25,9 +27,9 @@ None.
 
 ## Next up
 
-1. Phase 0: Cabal package with `../hwfl`, config, health/ready
-2. Postgres `sql/schema.sql` (wipe/re-apply) + local BlobStore
-3. Bridge: fixture revision → `driverCheck`
+1. Phase 1: Workflow + revision upload/import APIs
+2. Phase 1: Workspace + tip upload
+3. Phase 1: Sync `POST /runs` (mock) + approve/resume + cold inspect
 
 ## Deferred
 

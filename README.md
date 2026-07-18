@@ -4,6 +4,29 @@ Remote control plane for [hwfl](../hwfl) workflows: HTTP + SSE over
 `Hwfl.Driver`, with Postgres + BlobStore as the durable system of record
 and ephemeral sandboxes for execution.
 
+## Quick start
+
+```bash
+docker compose up -d
+# first time / after schema change: wipe volume then re-apply
+# docker compose down -v && docker compose up -d
+# cabal run will apply sql/schema.sql if tenants is missing
+
+cp .env.example .env   # or edit .env (gitignored)
+cabal run hwfl-server
+```
+
+Smoke:
+
+```bash
+curl -s http://127.0.0.1:8080/health
+curl -s http://127.0.0.1:8080/ready
+curl -s -X POST http://127.0.0.1:8080/api/v1/check \
+  -H "Authorization: Bearer dev-token" \
+  -H "Content-Type: application/json" \
+  -d '{"fixture_key":"check-project"}'
+```
+
 ## Docs
 
 | Doc | Role |
@@ -13,11 +36,6 @@ and ephemeral sandboxes for execution.
 | [docs/spec/](docs/spec/) | Normative plan and specs |
 | [docs/STATUS.md](docs/STATUS.md) | Current focus |
 | [docs/TASKS.md](docs/TASKS.md) | Active backlog |
-
-## Status
-
-Planning complete; implementation not started (Phase 0 next). See
-[docs/STATUS.md](docs/STATUS.md).
 
 ## Dependency
 
