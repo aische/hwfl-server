@@ -25,9 +25,12 @@ import HwflServer.Hwfl.Bridge
     CheckResult (..),
     checkProjectPath,
   )
+import HwflServer.Hwfl.ObserverBus (ObserverBus)
+import HwflServer.Jobs (AsyncEnqueueResponse)
 import HwflServer.Runs
   ( ApproveRequest (..),
     CreateRunRequest (..),
+    CreateRunResult (..),
     RunError,
     RunResponse,
   )
@@ -65,7 +68,8 @@ data Env = Env
   { envConfig :: Config,
     envDb :: Db,
     envBlobStore :: BlobStore,
-    envTenantId :: TenantId
+    envTenantId :: TenantId,
+    envObserverBus :: ObserverBus
   }
 
 newtype HealthResponse = HealthResponse
@@ -489,11 +493,13 @@ runsServer env authHeader =
             env.envConfig
             env.envDb
             env.envBlobStore
+            env.envObserverBus
             env.envTenantId
             req
       case result of
         Left err -> throwRunError err
-        Right r -> respondRun r
+        Right (CreateRunAsync asyncResp) -> throwAsyncAccepted asyncResp
+        Right (CreateRunSync r) -> respondRun r
 
     listRunsH = do
       requireAuth env authHeader
@@ -523,6 +529,7 @@ runsServer env authHeader =
                 env.envConfig
                 env.envDb
                 env.envBlobStore
+                env.envObserverBus
                 env.envTenantId
                 runId
           case result of
@@ -537,6 +544,7 @@ runsServer env authHeader =
                 env.envConfig
                 env.envDb
                 env.envBlobStore
+                env.envObserverBus
                 env.envTenantId
                 runId
                 req
@@ -632,6 +640,16 @@ respondRun r =
     "awaiting_confirm" -> throwPauseResponse r "awaiting_confirm"
     "paused" -> throwPauseResponse r "paused"
     _ -> pure r
+
+throwAsyncAccepted :: AsyncEnqueueResponse -> Handler a
+throwAsyncAccepted r =
+  throwError
+    ServerError
+      { errHTTPCode = 202,
+        errReasonPhrase = "Accepted",
+        errBody = encode r,
+        errHeaders = [("Content-Type", "application/json")]
+      }
 
 throwPauseResponse :: RunResponse -> Text -> Handler a
 throwPauseResponse r code =

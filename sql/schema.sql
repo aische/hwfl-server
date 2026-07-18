@@ -148,6 +148,38 @@ CREATE TABLE approve_events (
 CREATE INDEX approve_events_run_idx
   ON approve_events (run_id, created_at DESC);
 
+CREATE TABLE jobs (
+  id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  tenant_id     uuid NOT NULL REFERENCES tenants(id),
+  kind          text NOT NULL,
+  status        text NOT NULL DEFAULT 'pending',
+  run_id        uuid NULL REFERENCES runs(id),
+  payload       jsonb NOT NULL DEFAULT '{}'::jsonb,
+  attempts      int NOT NULL DEFAULT 0,
+  max_attempts  int NOT NULL DEFAULT 8,
+  last_error    text NULL,
+  locked_by     text NULL,
+  locked_at     timestamptz NULL,
+  run_after     timestamptz NOT NULL DEFAULT now(),
+  created_at    timestamptz NOT NULL DEFAULT now(),
+  updated_at    timestamptz NOT NULL DEFAULT now(),
+  finished_at   timestamptz NULL,
+  CONSTRAINT jobs_kind_check CHECK (
+    kind IN ('start_run', 'resume_run', 'step_run', 'approve_run')
+  ),
+  CONSTRAINT jobs_status_check CHECK (
+    status IN ('pending', 'running', 'succeeded', 'failed', 'dead')
+  )
+);
+
+CREATE INDEX jobs_claim_idx
+  ON jobs (status, run_after, created_at)
+  WHERE status = 'pending';
+
+CREATE UNIQUE INDEX jobs_one_active_per_run
+  ON jobs (run_id)
+  WHERE run_id IS NOT NULL AND status IN ('pending', 'running');
+
 INSERT INTO tenants (slug, name)
 VALUES ('default', 'Default')
 ON CONFLICT (slug) DO NOTHING;

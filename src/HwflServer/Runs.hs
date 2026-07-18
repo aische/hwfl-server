@@ -1,10 +1,11 @@
--- | Run persistence and sync driver orchestration (Phase 1).
+-- | Run persistence and sync/async driver orchestration (Phase 2).
 module HwflServer.Runs
   ( RunId (..),
     CreateRunRequest (..),
     ApproveRequest (..),
     RunResponse (..),
     RunError (..),
+    CreateRunResult (..),
     createAndStartRun,
     listRuns,
     getRun,
@@ -14,10 +15,13 @@ module HwflServer.Runs
     getRunSpans,
     getRunSnapshot,
     getRunShow,
+    executeQueuedStart,
+    tearDownIdleSandboxes,
   )
 where
 
 import Control.Exception (bracket)
+import Control.Monad (when)
 import Data.Aeson (FromJSON (..), ToJSON (..), object, withObject, (.:), (.:?), (.=))
 import Data.Aeson qualified as Aeson
 import Data.Aeson.KeyMap qualified as KM
@@ -27,8 +31,8 @@ import Data.Int (Int32)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Time (UTCTime)
-import Data.UUID (UUID)
+import Data.Time (Day (..), UTCTime (..))
+import Data.UUID (UUID, nil)
 import Data.UUID.V4 (nextRandom)
 import Hasql.Decoders qualified as D
 import Hasql.Encoders qualified as E
@@ -43,6 +47,7 @@ import Hwfl.Driver
   )
 import Hwfl.Eval.Value (Value)
 import Hwfl.Llm.Provider (LlmProvider)
+import Hwfl.Obs.Observer (Observer)
 import Hwfl.Runtime.Eval (StepMode (..))
 import HwflServer.BlobStore (BlobId (..), BlobStore (..))
 import HwflServer.Config (Config (..))
@@ -63,10 +68,19 @@ import HwflServer.Hwfl.Bridge
     resumeDriver,
     runDriver,
     showDriver,
+    validateProviderName,
+  )
+import HwflServer.Hwfl.ObserverBus (ObserverBus, busObserver)
+import HwflServer.Jobs
+  ( AsyncEnqueueResponse (..),
+    JobId (..),
+    JobKind (StartRun),
+    enqueueJob,
   )
 import HwflServer.Sandbox
   ( WarmSandbox (..),
     ensureWarmRunSandbox,
+    restoreRunStoreArtifacts,
     tearDownSandbox,
   )
 import System.Directory
@@ -106,7 +120,8 @@ instance FromJSON CreateRunRequest where
     provider <- fromMaybe ("mock" :: Text) <$> o .:? "provider"
     skipCheck <- fromMaybe False <$> o .:? "skip_check"
     cost <- fromMaybe False <$> o .:? "cost"
-    asyncFlag <- fromMaybe False <$> o .:? "async"
+    mAsync <- o .:? "async"
+    let asyncFlag = fromMaybe (provider /= "mock") mAsync
     clientReq <- o .:? "client_request_id"
     pure
       CreateRunRequest
@@ -186,6 +201,11 @@ instance ToJSON RunResponse where
         "created_at" .= r.rrCreatedAt,
         "updated_at" .= r.rrUpdatedAt
       ]
+
+data CreateRunResult
+  = CreateRunSync RunResponse
+  | CreateRunAsync AsyncEnqueueResponse
+  deriving stock (Eq, Show)
 
 data RunRow = RunRow
   { rowId :: UUID,
@@ -285,36 +305,32 @@ createAndStartRun ::
   Config ->
   Db ->
   BlobStore ->
+  ObserverBus ->
   TenantId ->
   CreateRunRequest ->
-  IO (Either RunError RunResponse)
-createAndStartRun cfg db store tenant req = do
-  if req.crrAsync
-    then
-      pure $
-        Left
-          ( ValidationError
-              "async_not_supported"
-              "async runs require Phase 2; set async=false for sync mock runs"
-          )
-    else case parseMode req.crrMode of
-      Left err -> pure (Left err)
-      Right mode -> case resolveProvider req.crrProvider of
-        Left msg -> pure (Left (ValidationError "unsupported_provider" msg))
-        Right provider -> case inputsFromJson req.crrInputs of
-          Left msg -> pure (Left (ValidationError "invalid_inputs" msg))
-          Right inputs -> do
-            case req.crrClientRequestId of
-              Just cid -> do
-                mExisting <-
-                  runSession db $
-                    Session.statement
-                      (unTenantId tenant, cid)
-                      getByClientRequestStatement
-                case mExisting of
-                  Just row -> pure (Right (rowToResponse row))
-                  Nothing -> startFresh cfg db store tenant req mode provider inputs
-              Nothing -> startFresh cfg db store tenant req mode provider inputs
+  IO (Either RunError CreateRunResult)
+createAndStartRun cfg db store bus tenant req = do
+  case validateProviderName req.crrProvider of
+    Left msg -> pure (Left (ValidationError "unsupported_provider" msg))
+    Right () ->
+      case parseMode req.crrMode of
+        Left err -> pure (Left err)
+        Right mode ->
+          case inputsFromJson req.crrInputs of
+            Left msg -> pure (Left (ValidationError "invalid_inputs" msg))
+            Right inputs -> do
+              case req.crrClientRequestId of
+                Just cid -> do
+                  mExisting <-
+                    runSession db $
+                      Session.statement
+                        (unTenantId tenant, cid)
+                        getByClientRequestStatement
+                  case mExisting of
+                    Just row -> pure (Right (CreateRunSync (rowToResponse row)))
+                    Nothing ->
+                      startFresh cfg db store bus tenant req mode inputs
+                Nothing -> startFresh cfg db store bus tenant req mode inputs
 
 listRuns :: Db -> TenantId -> IO [RunResponse]
 listRuns db tenant = do
@@ -336,10 +352,11 @@ resumeRun ::
   Config ->
   Db ->
   BlobStore ->
+  ObserverBus ->
   TenantId ->
   UUID ->
   IO (Either RunError RunResponse)
-resumeRun cfg db store tenant runId = do
+resumeRun cfg db store bus tenant runId = do
   mRow <-
     runSession db $
       Session.statement (unTenantId tenant, runId) getRunStatement
@@ -348,8 +365,8 @@ resumeRun cfg db store tenant runId = do
     Just row ->
       case row.rowStatus of
         "paused" ->
-          continueExisting cfg db store tenant row $ \ws hid provider ->
-            resumeDriver ws hid provider
+          continueExisting cfg db store bus tenant row $ \ws hid provider obs ->
+            resumeDriver ws hid provider obs
         "awaiting_confirm" ->
           pure $
             Left
@@ -369,12 +386,13 @@ approveRun ::
   Config ->
   Db ->
   BlobStore ->
+  ObserverBus ->
   TenantId ->
   UUID ->
   ApproveRequest ->
   Text ->
   IO (Either RunError RunResponse)
-approveRun cfg db store tenant runId req actorLabel = do
+approveRun cfg db store bus tenant runId req actorLabel = do
   mRow <-
     runSession db $
       Session.statement (unTenantId tenant, runId) getRunStatement
@@ -400,8 +418,8 @@ approveRun cfg db store tenant runId req actorLabel = do
                       row.rowConfirmDetail
                     )
                     insertApproveEventStatement
-              continueExisting cfg db store tenant row $ \ws hid' provider ->
-                approveDriver ws hid' req.arYes provider
+              continueExisting cfg db store bus tenant row $ \ws hid' provider obs ->
+                approveDriver ws hid' req.arYes provider obs
         other ->
           pure $
             Left
@@ -409,6 +427,79 @@ approveRun cfg db store tenant runId req actorLabel = do
                   "conflict"
                   ("cannot approve run in status " <> other)
               )
+
+executeQueuedStart ::
+  Config ->
+  Db ->
+  BlobStore ->
+  ObserverBus ->
+  TenantId ->
+  UUID ->
+  IO (Either RunError RunResponse)
+executeQueuedStart cfg db store bus tenant runId = do
+  mRow <-
+    runSession db $
+      Session.statement (unTenantId tenant, runId) getRunStatement
+  case mRow of
+    Nothing -> pure (Left RunNotFound)
+    Just row ->
+      case row.rowStatus of
+        "queued" -> do
+          case parseMode row.rowMode of
+            Left err -> pure (Left err)
+            Right mode ->
+              case inputsFromJson row.rowInputs of
+                Left msg -> pure (Left (ValidationError "invalid_inputs" msg))
+                Right inputs -> do
+                  mRev <-
+                    resolveRevision
+                      db
+                      tenant
+                      row.rowWorkflowId
+                      (Just row.rowWorkflowRevisionId)
+                  case mRev of
+                    Left err -> pure (Left err)
+                    Right rev -> do
+                      mTip <-
+                        resolveTip db tenant row.rowWorkspaceId row.rowWorkspaceTipId
+                      case mTip of
+                        Left err -> pure (Left err)
+                        Right tipInfo ->
+                          executeStart
+                            cfg
+                            db
+                            store
+                            bus
+                            tenant
+                            row
+                            rev
+                            tipInfo
+                            inputs
+                            mode
+        other ->
+          pure $
+            Left
+              ( Conflict
+                  "conflict"
+                  ("cannot start run in status " <> other)
+              )
+
+tearDownIdleSandboxes ::
+  Config ->
+  Db ->
+  BlobStore ->
+  TenantId ->
+  IO Int
+tearDownIdleSandboxes cfg db store tenant = do
+  idle <-
+    runSession db $
+      Session.statement
+        ( unTenantId tenant,
+          fromIntegral cfg.cfgSandboxIdleTtlSec :: Int32
+        )
+        listIdleWarmRunsStatement
+  mapM_ (tearDownIdleOne db store tenant) idle
+  pure (length idle)
 
 getRunMeta ::
   Config ->
@@ -498,13 +589,13 @@ startFresh ::
   Config ->
   Db ->
   BlobStore ->
+  ObserverBus ->
   TenantId ->
   CreateRunRequest ->
   StepMode ->
-  LlmProvider ->
   [(Ident, Value)] ->
-  IO (Either RunError RunResponse)
-startFresh cfg db store tenant req mode provider inputs = do
+  IO (Either RunError CreateRunResult)
+startFresh cfg db store bus tenant req mode inputs = do
   owned <-
     runSession db $
       Session.statement
@@ -557,17 +648,38 @@ startFresh cfg db store tenant req mode provider inputs = do
                               req.crrClientRequestId
                             )
                             insertRunStatement
-                      executeStart
-                        cfg
-                        db
-                        store
-                        tenant
-                        row
-                        rev
-                        tipInfo
-                        provider
-                        inputs
-                        mode
+                      if req.crrAsync
+                        then do
+                          jobId <-
+                            enqueueJob
+                              db
+                              tenant
+                              StartRun
+                              (Just runUuid)
+                              (object [])
+                          pure $
+                            Right
+                              ( CreateRunAsync
+                                  AsyncEnqueueResponse
+                                    { aerRunId = runUuid,
+                                      aerJobId = unJobId jobId,
+                                      aerStatus = "queued"
+                                    }
+                              )
+                        else do
+                          resp <-
+                            executeStart
+                              cfg
+                              db
+                              store
+                              bus
+                              tenant
+                              row
+                              rev
+                              tipInfo
+                              inputs
+                              mode
+                          pure (CreateRunSync <$> resp)
 
 resolveRevision ::
   Db ->
@@ -612,15 +724,15 @@ executeStart ::
   Config ->
   Db ->
   BlobStore ->
+  ObserverBus ->
   TenantId ->
   RunRow ->
   RevisionInfo ->
   Maybe TipInfo ->
-  LlmProvider ->
   [(Ident, Value)] ->
   StepMode ->
   IO (Either RunError RunResponse)
-executeStart cfg db store tenant row rev tipInfo provider inputs mode = do
+executeStart cfg db store bus tenant row rev tipInfo inputs mode = do
   _ <-
     runSession db $
       Session.statement
@@ -636,80 +748,103 @@ executeStart cfg db store tenant row rev tipInfo provider inputs mode = do
       revisionArchive
       tipArchive
       Nothing
-  let hwflRunId = fromMaybe ("run-" <> T.pack (show row.rowId)) row.rowHwflRunId
-  _ <-
-    runSession db $
-      Session.statement
-        ( unTenantId tenant,
-          row.rowId,
-          "running" :: Text,
-          Just hwflRunId,
-          Just (T.pack warm.wsRoot)
-        )
-        markRunningStatement
-  result <-
-    runDriver
-      warm.wsProjectDir
-      warm.wsWorkspaceDir
-      inputs
-      provider
-      row.rowSkipCheck
-      row.rowCostEnabled
-      mode
-      (Just hwflRunId)
-  case result of
-    Left err -> finalizeDriverError db store tenant row warm err
-    Right outcome -> finalizeOutcome db store tenant row warm outcome
+  providerResult <- resolveProvider warm.wsProjectDir row.rowProviderName
+  case providerResult of
+    Left msg -> do
+      tearDownSandbox warm.wsRoot
+      pure (Left (ValidationError "unsupported_provider" msg))
+    Right provider -> do
+      let hwflRunId = fromMaybe ("run-" <> T.pack (show row.rowId)) row.rowHwflRunId
+          observer = busObserver bus row.rowId hwflRunId
+      _ <-
+        runSession db $
+          Session.statement
+            ( unTenantId tenant,
+              row.rowId,
+              "running" :: Text,
+              Just hwflRunId,
+              Just (T.pack warm.wsRoot)
+            )
+            markRunningStatement
+      result <-
+        runDriver
+          warm.wsProjectDir
+          warm.wsWorkspaceDir
+          inputs
+          provider
+          row.rowSkipCheck
+          row.rowCostEnabled
+          mode
+          (Just hwflRunId)
+          observer
+      case result of
+        Left err -> finalizeDriverError db store tenant row warm err
+        Right outcome -> finalizeOutcome db store tenant row warm outcome
 
 continueExisting ::
   Config ->
   Db ->
   BlobStore ->
+  ObserverBus ->
   TenantId ->
   RunRow ->
-  (FilePath -> Text -> LlmProvider -> IO RunOutcome) ->
+  (FilePath -> Text -> LlmProvider -> Observer -> IO RunOutcome) ->
   IO (Either RunError RunResponse)
-continueExisting cfg db store tenant row drive = do
-  case resolveProvider row.rowProviderName of
-    Left msg -> pure (Left (ValidationError "unsupported_provider" msg))
-    Right provider ->
-      case row.rowHwflRunId of
-        Nothing ->
-          pure $ Left (DriverFailed "run_failed" "missing hwfl_run_id")
-        Just hid -> do
-          revBlob <-
-            runSession db $
-              Session.statement
-                (unTenantId tenant, row.rowWorkflowRevisionId)
-                getRevisionBlobStatement
-          case revBlob of
-            Nothing -> pure (Left RevisionNotFound)
-            Just blobId -> do
-              tipInfo <-
-                case row.rowWorkspaceTipId of
-                  Nothing -> pure (Right Nothing)
-                  Just tipId -> do
-                    mTip <-
-                      runSession db $
-                        Session.statement
-                          (unTenantId tenant, row.rowWorkspaceId, tipId)
-                          getTipInfoStatement
-                    pure $ case mTip of
-                      Nothing -> Left TipNotFound
-                      Just t -> Right (Just t)
-              case tipInfo of
-                Left err -> pure (Left err)
-                Right tip -> do
-                  revisionArchive <- store.bsGet (BlobId blobId)
-                  tipArchive <- loadTipArchive store tip
-                  warm <-
-                    ensureWarmRunSandbox
-                      cfg.cfgDataRoot
-                      tenant
-                      row.rowId
-                      revisionArchive
-                      tipArchive
-                      (fmap T.unpack row.rowSandboxPath)
+continueExisting cfg db store bus tenant row drive = do
+  case row.rowHwflRunId of
+    Nothing ->
+      pure $ Left (DriverFailed "run_failed" "missing hwfl_run_id")
+    Just hid -> do
+      revBlob <-
+        runSession db $
+          Session.statement
+            (unTenantId tenant, row.rowWorkflowRevisionId)
+            getRevisionBlobStatement
+      case revBlob of
+        Nothing -> pure (Left RevisionNotFound)
+        Just blobId -> do
+          tipInfo <-
+            case row.rowWorkspaceTipId of
+              Nothing -> pure (Right Nothing)
+              Just tipId -> do
+                mTip <-
+                  runSession db $
+                    Session.statement
+                      (unTenantId tenant, row.rowWorkspaceId, tipId)
+                      getTipInfoStatement
+                pure $ case mTip of
+                  Nothing -> Left TipNotFound
+                  Just t -> Right (Just t)
+          case tipInfo of
+            Left err -> pure (Left err)
+            Right tip -> do
+              revisionArchive <- store.bsGet (BlobId blobId)
+              tipArchive <- loadTipArchive store tip
+              warm <-
+                ensureWarmRunSandbox
+                  cfg.cfgDataRoot
+                  tenant
+                  row.rowId
+                  revisionArchive
+                  tipArchive
+                  (fmap T.unpack row.rowSandboxPath)
+              when warm.wsRematerialized $ do
+                mCtx <-
+                  runSession db $
+                    Session.statement
+                      (unTenantId tenant, row.rowId)
+                      getInspectContextStatement
+                case mCtx of
+                  Just (_, _, meta, snap, spans) ->
+                    restoreRunStoreArtifacts store warm hid meta snap spans
+                  _ -> pure ()
+              providerResult <- resolveProvider warm.wsProjectDir row.rowProviderName
+              case providerResult of
+                Left msg -> do
+                  tearDownSandbox warm.wsRoot
+                  pure (Left (ValidationError "unsupported_provider" msg))
+                Right provider -> do
+                  let observer = busObserver bus row.rowId hid
                   _ <-
                     runSession db $
                       Session.statement
@@ -720,8 +855,62 @@ continueExisting cfg db store tenant row drive = do
                           Just (T.pack warm.wsRoot)
                         )
                         markRunningStatement
-                  outcome <- drive warm.wsWorkspaceDir hid provider
+                  outcome <- drive warm.wsWorkspaceDir hid provider observer
                   finalizeOutcome db store tenant row warm outcome
+
+tearDownIdleOne ::
+  Db ->
+  BlobStore ->
+  TenantId ->
+  (UUID, Text, Text) ->
+  IO ()
+tearDownIdleOne db store tenant (runId, sandboxPath, hwflRunId) = do
+  let root = T.unpack sandboxPath
+      warm =
+        WarmSandbox
+          { wsRoot = root,
+            wsProjectDir = root </> "project",
+            wsWorkspaceDir = root </> "workspace",
+            wsRematerialized = False
+          }
+      row = checkpointRunRow runId hwflRunId
+  checkpointArtifacts db store tenant warm row
+  tearDownSandbox warm.wsRoot
+  _ <-
+    runSession db $
+      Session.statement (unTenantId tenant, runId) clearSandboxPathStatement
+  pure ()
+
+-- | Minimal row for checkpointArtifacts (only rowId + rowHwflRunId matter).
+checkpointRunRow :: UUID -> Text -> RunRow
+checkpointRunRow runId hwflRunId =
+  RunRow
+    { rowId = runId,
+      rowWorkflowId = nil,
+      rowWorkflowRevisionId = nil,
+      rowWorkspaceId = nil,
+      rowWorkspaceTipId = Nothing,
+      rowHwflRunId = Just hwflRunId,
+      rowStatus = "",
+      rowInputs = object [],
+      rowProviderName = "",
+      rowMode = "",
+      rowSkipCheck = False,
+      rowCostEnabled = False,
+      rowClientRequestId = Nothing,
+      rowErrorCode = Nothing,
+      rowErrorMessage = Nothing,
+      rowConfirmTitle = Nothing,
+      rowConfirmDetail = Nothing,
+      rowOutcomeSummary = Nothing,
+      rowSandboxPath = Nothing,
+      rowStartedAt = Nothing,
+      rowFinishedAt = Nothing,
+      rowCreatedAt = epochUtc,
+      rowUpdatedAt = epochUtc
+    }
+  where
+    epochUtc = UTCTime (ModifiedJulianDay 0) 0
 
 loadTipArchive :: BlobStore -> Maybe TipInfo -> IO (Maybe BS.ByteString)
 loadTipArchive _ Nothing = pure Nothing
@@ -1294,3 +1483,32 @@ getInspectContextStatement =
           <*> D.column (D.nullable D.text)
           <*> D.column (D.nullable D.text)
     )
+
+listIdleWarmRunsStatement :: Statement.Statement (UUID, Int32) [(UUID, Text, Text)]
+listIdleWarmRunsStatement =
+  Statement.preparable
+    "SELECT id, sandbox_path, hwfl_run_id \
+    \FROM runs \
+    \WHERE tenant_id = $1 AND deleted_at IS NULL \
+    \AND status IN ('paused','awaiting_confirm') \
+    \AND sandbox_path IS NOT NULL AND hwfl_run_id IS NOT NULL \
+    \AND updated_at < now() - make_interval(secs => $2)"
+    ( (fst >$< E.param (E.nonNullable E.uuid))
+        <> (snd >$< E.param (E.nonNullable E.int4))
+    )
+    ( D.rowList $
+        (,,)
+          <$> D.column (D.nonNullable D.uuid)
+          <*> D.column (D.nonNullable D.text)
+          <*> D.column (D.nonNullable D.text)
+    )
+
+clearSandboxPathStatement :: Statement.Statement (UUID, UUID) ()
+clearSandboxPathStatement =
+  Statement.preparable
+    "UPDATE runs SET sandbox_path = NULL, updated_at = now() \
+    \WHERE tenant_id = $1 AND id = $2"
+    ( (fst >$< E.param (E.nonNullable E.uuid))
+        <> (snd >$< E.param (E.nonNullable E.uuid))
+    )
+    D.noResult

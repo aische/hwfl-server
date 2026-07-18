@@ -6,6 +6,7 @@ module HwflServer.Hwfl.Bridge
     checkProjectPath,
     inputsFromJson,
     resolveProvider,
+    validateProviderName,
     runDriver,
     resumeDriver,
     approveDriver,
@@ -52,7 +53,6 @@ import Hwfl.Driver
     driverResume,
     driverRun,
     driverShow,
-    noopObserver,
     renderDriverError,
     runRef,
     storeRunId,
@@ -61,6 +61,8 @@ import Hwfl.Eval.Value (Value)
 import Hwfl.Json.Encode (jsonToValue, valueToAeson)
 import Hwfl.Llm.Mock (mockProvider)
 import Hwfl.Llm.Provider (LlmProvider)
+import Hwfl.Llm.Simple (mkSimpleProvider)
+import Hwfl.Obs.Observer (Observer)
 import Hwfl.Obs.Redact (redactJson)
 import Hwfl.Obs.Span (spanKindText, spanStatusText)
 import Hwfl.Runtime.Error (renderRuntimeError)
@@ -68,6 +70,7 @@ import Hwfl.Runtime.Eval (StepMode (..))
 import Hwfl.Runtime.Machine (ConfirmRequest (..), MachineStatus (..), PauseReason (..))
 import Hwfl.Runtime.Snapshot (snapshotToJson)
 import Hwfl.SkillCatalog (SkillCatalog (..))
+import System.FilePath ((</>))
 
 data CheckSummary = CheckSummary
   { csModules :: Int,
@@ -152,12 +155,25 @@ inputsFromJson = \case
     Right [(Ident (Key.toText k), jsonToValue v) | (k, v) <- KM.toList o]
   _ -> Left "inputs must be a JSON object"
 
--- | Phase 1: only the offline mock provider.
-resolveProvider :: Text -> Either Text LlmProvider
-resolveProvider name =
+-- | Reject unknown provider names before materializing a sandbox.
+validateProviderName :: Text -> Either Text ()
+validateProviderName name =
   case T.toLower name of
-    "mock" -> Right mockProvider
-    other -> Left ("unsupported provider: " <> other <> " (phase 1 supports mock only)")
+    "mock" -> Right ()
+    "simple" -> Right ()
+    other ->
+      Left ("unsupported provider: " <> other <> " (supported: mock, simple)")
+
+-- | Build a provider. @catalogDir@ is the materialized project directory
+-- (used for the simple provider model catalog).
+resolveProvider :: FilePath -> Text -> IO (Either Text LlmProvider)
+resolveProvider catalogDir name =
+  case T.toLower name of
+    "mock" -> pure (Right mockProvider)
+    "simple" -> mkSimpleProvider (catalogDir </> "model-catalog.json")
+    other ->
+      pure $
+        Left ("unsupported provider: " <> other <> " (supported: mock, simple)")
 
 runDriver ::
   FilePath ->
@@ -168,25 +184,26 @@ runDriver ::
   Bool ->
   StepMode ->
   Maybe Text ->
+  Observer ->
   IO (Either DriverError RunOutcome)
-runDriver target workspace inputs provider skipCheck cost mode mRunId =
+runDriver target workspace inputs provider skipCheck cost mode mRunId observer =
   driverRun
     (defaultDriverRunRequest target workspace provider)
       { drrInputs = inputs,
         drrSkipCheck = skipCheck,
         drrCost = cost,
         drrMode = mode,
-        drrObserver = noopObserver,
+        drrObserver = observer,
         drrRunId = mRunId
       }
 
-resumeDriver :: FilePath -> Text -> LlmProvider -> IO RunOutcome
-resumeDriver workspace hwflRunId provider =
-  driverResume workspace hwflRunId provider "model-catalog.json" noopObserver
+resumeDriver :: FilePath -> Text -> LlmProvider -> Observer -> IO RunOutcome
+resumeDriver workspace hwflRunId provider observer =
+  driverResume workspace hwflRunId provider "model-catalog.json" observer
 
-approveDriver :: FilePath -> Text -> Bool -> LlmProvider -> IO RunOutcome
-approveDriver workspace hwflRunId yes provider =
-  driverApprove workspace hwflRunId yes provider "model-catalog.json" noopObserver
+approveDriver :: FilePath -> Text -> Bool -> LlmProvider -> Observer -> IO RunOutcome
+approveDriver workspace hwflRunId yes provider observer =
+  driverApprove workspace hwflRunId yes provider "model-catalog.json" observer
 
 outcomeStatus :: RunOutcome -> Text
 outcomeStatus = \case

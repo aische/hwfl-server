@@ -23,7 +23,13 @@ data Config = Config
     cfgSchemaPath :: FilePath,
     -- | Absolute/relative roots allowed for @source=local_path@ revision import.
     -- Empty means local_path is disabled.
-    cfgLocalImportRoots :: [FilePath]
+    cfgLocalImportRoots :: [FilePath],
+    -- | Tear down warm sandboxes idle longer than this (paused / awaiting_confirm).
+    cfgSandboxIdleTtlSec :: Int,
+    -- | SSE heartbeat interval.
+    cfgSseHeartbeatSec :: Int,
+    -- | Worker identity for job locks.
+    cfgWorkerId :: Text
   }
   deriving stock (Eq, Show)
 
@@ -41,6 +47,9 @@ loadConfig = do
   fixturesDir <- envOr "HWFL_SERVER_FIXTURES_DIR" "fixtures"
   schemaPath <- envOr "HWFL_SERVER_SCHEMA_PATH" ("sql" </> "schema.sql")
   localRootsRaw <- envOr "HWFL_SERVER_LOCAL_IMPORT_ROOTS" ""
+  idleTtl <- envOr "HWFL_SERVER_SANDBOX_IDLE_TTL_SEC" "300"
+  heartbeat <- envOr "HWFL_SERVER_SSE_HEARTBEAT_SEC" "15"
+  workerId <- envOr "HWFL_SERVER_WORKER_ID" "worker-1"
   let (host, port) = parseBind bind
       localRoots =
         filter (not . null) $
@@ -55,11 +64,20 @@ loadConfig = do
         cfgAuthToken = T.pack authToken,
         cfgFixturesDir = fixturesDir,
         cfgSchemaPath = schemaPath,
-        cfgLocalImportRoots = localRoots
+        cfgLocalImportRoots = localRoots,
+        cfgSandboxIdleTtlSec = readIntOr idleTtl 300,
+        cfgSseHeartbeatSec = readIntOr heartbeat 15,
+        cfgWorkerId = T.pack workerId
       }
 
 envOr :: String -> String -> IO String
 envOr key fallback = fromMaybe fallback <$> lookupEnv key
+
+readIntOr :: String -> Int -> Int
+readIntOr s fallback =
+  case reads s of
+    [(n, "")] -> n
+    _ -> fallback
 
 parseBind :: String -> (String, Int)
 parseBind s =

@@ -2,6 +2,7 @@
 module HwflServer.Sandbox
   ( materializeFixture,
     ensureWarmRunSandbox,
+    restoreRunStoreArtifacts,
     tearDownSandbox,
     packDirectory,
     extractArchive,
@@ -12,10 +13,13 @@ where
 import Codec.Archive.Tar qualified as Tar
 import Control.Monad (when)
 import Data.ByteString (ByteString)
+import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
+import Data.Text (Text)
+import Data.Text qualified as T
 import Data.UUID (UUID)
 import Data.UUID.V4 (nextRandom)
-import HwflServer.BlobStore (BlobId, BlobStore (..))
+import HwflServer.BlobStore (BlobId (..), BlobStore (..))
 import HwflServer.Db (TenantId (..))
 import System.Directory
   ( createDirectoryIfMissing,
@@ -28,7 +32,9 @@ import System.FilePath ((</>))
 data WarmSandbox = WarmSandbox
   { wsRoot :: FilePath,
     wsProjectDir :: FilePath,
-    wsWorkspaceDir :: FilePath
+    wsWorkspaceDir :: FilePath,
+    -- | True when the sandbox was freshly materialized (not reused warm path).
+    wsRematerialized :: Bool
   }
   deriving stock (Eq, Show)
 
@@ -81,7 +87,8 @@ ensureWarmRunSandbox dataRoot tenant runId revisionArchive mTipArchive mExisting
             WarmSandbox
               { wsRoot = existing,
                 wsProjectDir = projectDir,
-                wsWorkspaceDir = workspaceDir
+                wsWorkspaceDir = workspaceDir,
+                wsRematerialized = False
               }
         else materialize
     Nothing -> materialize
@@ -105,8 +112,36 @@ ensureWarmRunSandbox dataRoot tenant runId revisionArchive mTipArchive mExisting
         WarmSandbox
           { wsRoot = sandboxRoot,
             wsProjectDir = projectDir,
-            wsWorkspaceDir = workspaceDir
+            wsWorkspaceDir = workspaceDir,
+            wsRematerialized = True
           }
+
+-- | Restore hwfl FS run-store files from BlobStore checkpoints into a warm
+-- workspace (needed after idle TTL tear-down / crash rehydrate).
+restoreRunStoreArtifacts ::
+  BlobStore ->
+  WarmSandbox ->
+  Text ->
+  Maybe Text ->
+  Maybe Text ->
+  Maybe Text ->
+  IO ()
+restoreRunStoreArtifacts store warm hwflRunId mMeta mSnap mSpans = do
+  let runDir =
+        warm.wsWorkspaceDir
+          </> ".hwfl"
+          </> "runs"
+          </> T.unpack hwflRunId
+  createDirectoryIfMissing True runDir
+  writeBlobFile store mMeta (runDir </> "meta.json")
+  writeBlobFile store mSnap (runDir </> "snapshot.json")
+  writeBlobFile store mSpans (runDir </> "spans.jsonl")
+
+writeBlobFile :: BlobStore -> Maybe Text -> FilePath -> IO ()
+writeBlobFile _ Nothing _ = pure ()
+writeBlobFile store (Just blobId) path = do
+  bytes <- store.bsGet (BlobId blobId)
+  BS.writeFile path bytes
 
 tearDownSandbox :: FilePath -> IO ()
 tearDownSandbox path = removePathForcibly path

@@ -34,8 +34,11 @@ library
         HwflServer.Config
         HwflServer.Db
         HwflServer.Hwfl.Bridge
+        HwflServer.Hwfl.ObserverBus
+        HwflServer.Jobs
         HwflServer.Runs
         HwflServer.Sandbox
+        HwflServer.Worker
         HwflServer.Workflows
         HwflServer.Workspaces
     build-depends:
@@ -50,9 +53,11 @@ library
         filepath             >=1.4  && <1.6,
         hasql                >=1.9  && <1.11,
         hasql-pool           >=1.2  && <1.5,
+        http-types           >=0.12 && <0.13,
         hwfl,
         servant              >=0.19 && <0.21,
         servant-server       >=0.19 && <0.21,
+        stm                  >=2.5  && <2.6,
         tar                  >=0.5  && <0.7,
         text                 >=1.2  && <2.2,
         time                 >=1.12 && <1.15,
@@ -98,4 +103,5 @@ test-suite hwfl-server-test
         hwfl-server,
         temporary            >=1.3  && <1.4,
         text,
-        uuid
+        uuid,
+        stm

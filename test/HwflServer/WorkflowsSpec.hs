@@ -57,7 +57,10 @@ spec = describe "workflows + revisions (Postgres)" $ do
                     cfgAuthToken = "test",
                     cfgFixturesDir = "fixtures",
                     cfgSchemaPath = "sql/schema.sql",
-                    cfgLocalImportRoots = ["fixtures"]
+                    cfgLocalImportRoots = ["fixtures"],
+                    cfgSandboxIdleTtlSec = 300,
+                    cfgSseHeartbeatSec = 15,
+                    cfgWorkerId = "test-worker"
                   }
           createResult <-
             createWorkflow db tenantId (CreateWorkflowRequest "check-demo")
@@ -138,7 +141,10 @@ spec = describe "workflows + revisions (Postgres)" $ do
                     cfgAuthToken = "test",
                     cfgFixturesDir = "fixtures",
                     cfgSchemaPath = "sql/schema.sql",
-                    cfgLocalImportRoots = ["fixtures"]
+                    cfgLocalImportRoots = ["fixtures"],
+                    cfgSandboxIdleTtlSec = 300,
+                    cfgSseHeartbeatSec = 15,
+                    cfgWorkerId = "test-worker"
                   }
           Right summary <-
             createWorkflow db tenantId (CreateWorkflowRequest "deny-path")
