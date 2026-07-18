@@ -11,6 +11,7 @@ where
 import Control.Monad.IO.Class (liftIO)
 import Data.Aeson (FromJSON (..), ToJSON (..), encode, object, withObject, (.:), (.=))
 import Data.ByteString (ByteString)
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.UUID (UUID)
@@ -23,6 +24,13 @@ import HwflServer.Hwfl.Bridge
     CheckResult (..),
     checkProjectPath,
   )
+import HwflServer.Runs
+  ( ApproveRequest (..),
+    CreateRunRequest (..),
+    RunError,
+    RunResponse,
+  )
+import HwflServer.Runs qualified as Runs
 import HwflServer.Sandbox (materializeFixture)
 import HwflServer.Workflows
   ( CreateRevisionRequest (..),
@@ -162,7 +170,21 @@ type WorkspacesApi =
                 )
        )
 
-type Api = HealthApi :<|> ReadyApi :<|> CheckApi :<|> WorkflowsApi :<|> WorkspacesApi
+type RunsApi =
+  "api"
+    :> "v1"
+    :> "runs"
+    :> AuthHeader
+    :> ( ReqBody '[JSON] CreateRunRequest :> Post '[JSON] RunResponse
+           :<|> Get '[JSON] [RunResponse]
+           :<|> Capture "run_id" UUID
+             :> ( Get '[JSON] RunResponse
+                    :<|> "resume" :> Post '[JSON] RunResponse
+                    :<|> "approve" :> ReqBody '[JSON] ApproveRequest :> Post '[JSON] RunResponse
+                )
+       )
+
+type Api = HealthApi :<|> ReadyApi :<|> CheckApi :<|> WorkflowsApi :<|> WorkspacesApi :<|> RunsApi
 
 api :: Proxy Api
 api = Proxy
@@ -174,6 +196,7 @@ server env =
     :<|> checkFixture env
     :<|> workflowsServer env
     :<|> workspacesServer env
+    :<|> runsServer env
 
 app :: Env -> Application
 app env = serve api (server env)
@@ -440,6 +463,163 @@ type WorkspacesApi'sTail =
              :<|> "download" :> Get '[OctetStream] ByteString
          )
 
+runsServer :: Env -> Maybe Text -> Server RunsApi'sTail
+runsServer env authHeader =
+  createRunH
+    :<|> listRunsH
+    :<|> runById
+  where
+    createRunH req = do
+      requireAuth env authHeader
+      result <-
+        liftIO $
+          Runs.createAndStartRun
+            env.envConfig
+            env.envDb
+            env.envBlobStore
+            env.envTenantId
+            req
+      case result of
+        Left err -> throwRunError err
+        Right r -> respondRun r
+
+    listRunsH = do
+      requireAuth env authHeader
+      liftIO $ Runs.listRuns env.envDb env.envTenantId
+
+    runById runId =
+      getRunH
+        :<|> resumeH
+        :<|> approveH
+      where
+        getRunH = do
+          requireAuth env authHeader
+          result <- liftIO $ Runs.getRun env.envDb env.envTenantId runId
+          case result of
+            Left err -> throwRunError err
+            Right r -> pure r
+
+        resumeH = do
+          requireAuth env authHeader
+          result <-
+            liftIO $
+              Runs.resumeRun
+                env.envConfig
+                env.envDb
+                env.envBlobStore
+                env.envTenantId
+                runId
+          case result of
+            Left err -> throwRunError err
+            Right r -> respondRun r
+
+        approveH req = do
+          requireAuth env authHeader
+          result <-
+            liftIO $
+              Runs.approveRun
+                env.envConfig
+                env.envDb
+                env.envBlobStore
+                env.envTenantId
+                runId
+                req
+                "bearer:default"
+          case result of
+            Left err -> throwRunError err
+            Right r -> respondRun r
+
+type RunsApi'sTail =
+  ReqBody '[JSON] CreateRunRequest :> Post '[JSON] RunResponse
+    :<|> Get '[JSON] [RunResponse]
+    :<|> Capture "run_id" UUID
+      :> ( Get '[JSON] RunResponse
+             :<|> "resume" :> Post '[JSON] RunResponse
+             :<|> "approve" :> ReqBody '[JSON] ApproveRequest :> Post '[JSON] RunResponse
+         )
+
+respondRun :: RunResponse -> Handler RunResponse
+respondRun r =
+  case r.rrStatus of
+    "awaiting_confirm" -> throwPauseResponse r "awaiting_confirm"
+    "paused" -> throwPauseResponse r "paused"
+    _ -> pure r
+
+throwPauseResponse :: RunResponse -> Text -> Handler a
+throwPauseResponse r code =
+  throwError
+    ServerError
+      { errHTTPCode = 202,
+        errReasonPhrase = "Accepted",
+        errBody =
+          encode
+            PauseResponse
+              { prOk = False,
+                prError =
+                  PauseError
+                    { peCode = code,
+                      peMessage =
+                        case (r.rrConfirmTitle, r.rrErrorMessage) of
+                          (Just title, _) -> "awaiting confirm: " <> title
+                          (_, Just msg) -> msg
+                          _ -> code,
+                      peRunId = show r.rrId,
+                      peConfirm =
+                        case (r.rrConfirmTitle, r.rrConfirmDetail) of
+                          (Nothing, Nothing) -> Nothing
+                          (title, detail) ->
+                            Just
+                              ConfirmBody
+                                { cbTitle = fromMaybe "" title,
+                                  cbDetail = fromMaybe "" detail
+                                }
+                    },
+                prRun = r
+              },
+        errHeaders = [("Content-Type", "application/json")]
+      }
+
+data ConfirmBody = ConfirmBody
+  { cbTitle :: Text,
+    cbDetail :: Text
+  }
+  deriving stock (Eq, Show)
+
+instance ToJSON ConfirmBody where
+  toJSON c = object ["title" .= c.cbTitle, "detail" .= c.cbDetail]
+
+data PauseError = PauseError
+  { peCode :: Text,
+    peMessage :: Text,
+    peRunId :: String,
+    peConfirm :: Maybe ConfirmBody
+  }
+  deriving stock (Eq, Show)
+
+instance ToJSON PauseError where
+  toJSON e =
+    object $
+      [ "code" .= e.peCode,
+        "message" .= e.peMessage,
+        "run_id" .= e.peRunId
+      ]
+        ++ maybe [] (\c -> ["confirm" .= c]) e.peConfirm
+
+data PauseResponse = PauseResponse
+  { prOk :: Bool,
+    prError :: PauseError,
+    prRun :: RunResponse
+  }
+  deriving stock (Eq, Show)
+
+instance ToJSON PauseResponse where
+  toJSON r =
+    object
+      [ "ok" .= r.prOk,
+        "error" .= r.prError,
+        "run" .= r.prRun
+      ]
+
 throwWorkflowError :: WorkflowError -> Handler a
 throwWorkflowError = \case
   WorkflowNotFound ->
@@ -460,6 +640,27 @@ throwWorkspaceError = \case
   Workspaces.ValidationError code message ->
     throwJsonError err400 code message
 
+throwRunError :: RunError -> Handler a
+throwRunError = \case
+  Runs.RunNotFound ->
+    throwJsonError err404 "not_found" "run not found"
+  Runs.WorkflowNotFound ->
+    throwJsonError err404 "not_found" "workflow not found"
+  Runs.RevisionNotFound ->
+    throwJsonError err404 "not_found" "revision not found"
+  Runs.WorkspaceNotFound ->
+    throwJsonError err404 "not_found" "workspace not found"
+  Runs.TipNotFound ->
+    throwJsonError err404 "not_found" "workspace tip not found"
+  Runs.ValidationError code message ->
+    throwJsonError err400 code message
+  Runs.Conflict code message ->
+    throwJsonError err409 code message
+  Runs.CheckFailed message ->
+    throwJsonError err422 "check_failed" message
+  Runs.DriverFailed code message ->
+    throwJsonError err502 code message
+
 throwJsonError :: ServerError -> Text -> Text -> Handler a
 throwJsonError base code message =
   throwError
@@ -469,7 +670,8 @@ throwJsonError base code message =
             ErrorResponse
               { erOk = False,
                 erError = ErrorBody code message
-              }
+              },
+        errHeaders = [("Content-Type", "application/json")]
       }
 
 isWritableDir :: FilePath -> IO Bool

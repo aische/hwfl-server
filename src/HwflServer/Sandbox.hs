@@ -1,8 +1,11 @@
 -- | Warm sandbox materialization under DATA_ROOT.
 module HwflServer.Sandbox
   ( materializeFixture,
+    ensureWarmRunSandbox,
+    tearDownSandbox,
     packDirectory,
     extractArchive,
+    WarmSandbox (..),
   )
 where
 
@@ -10,6 +13,7 @@ import Codec.Archive.Tar qualified as Tar
 import Control.Monad (when)
 import Data.ByteString (ByteString)
 import Data.ByteString.Lazy qualified as LBS
+import Data.UUID (UUID)
 import Data.UUID.V4 (nextRandom)
 import HwflServer.BlobStore (BlobId, BlobStore (..))
 import HwflServer.Db (TenantId (..))
@@ -17,8 +21,16 @@ import System.Directory
   ( createDirectoryIfMissing,
     doesDirectoryExist,
     listDirectory,
+    removePathForcibly,
   )
 import System.FilePath ((</>))
+
+data WarmSandbox = WarmSandbox
+  { wsRoot :: FilePath,
+    wsProjectDir :: FilePath,
+    wsWorkspaceDir :: FilePath
+  }
+  deriving stock (Eq, Show)
 
 -- | Pack a fixture into the BlobStore and extract it under
 -- @{dataRoot}/sandboxes/{tenant}/{id}/project@.
@@ -44,6 +56,60 @@ materializeFixture dataRoot store tenantId fixtureDir = do
   createDirectoryIfMissing True sandboxRoot
   extractArchive archive projectDir
   pure (blobId, projectDir)
+
+-- | Materialize revision + optional tip under a stable run sandbox path.
+-- Reuses an existing valid sandbox when @mExisting@ still exists.
+ensureWarmRunSandbox ::
+  FilePath ->
+  TenantId ->
+  UUID ->
+  ByteString ->
+  Maybe ByteString ->
+  Maybe FilePath ->
+  IO WarmSandbox
+ensureWarmRunSandbox dataRoot tenant runId revisionArchive mTipArchive mExisting = do
+  case mExisting of
+    Just existing -> do
+      stillThere <- doesDirectoryExist existing
+      let projectDir = existing </> "project"
+          workspaceDir = existing </> "workspace"
+      projectOk <- doesDirectoryExist projectDir
+      workspaceOk <- doesDirectoryExist workspaceDir
+      if stillThere && projectOk && workspaceOk
+        then
+          pure
+            WarmSandbox
+              { wsRoot = existing,
+                wsProjectDir = projectDir,
+                wsWorkspaceDir = workspaceDir
+              }
+        else materialize
+    Nothing -> materialize
+  where
+    materialize = do
+      let sandboxRoot =
+            dataRoot
+              </> "sandboxes"
+              </> show (unTenantId tenant)
+              </> show runId
+          projectDir = sandboxRoot </> "project"
+          workspaceDir = sandboxRoot </> "workspace"
+      removePathForcibly sandboxRoot
+      createDirectoryIfMissing True sandboxRoot
+      extractArchive revisionArchive projectDir
+      createDirectoryIfMissing True workspaceDir
+      case mTipArchive of
+        Nothing -> pure ()
+        Just tipArchive -> extractArchive tipArchive workspaceDir
+      pure
+        WarmSandbox
+          { wsRoot = sandboxRoot,
+            wsProjectDir = projectDir,
+            wsWorkspaceDir = workspaceDir
+          }
+
+tearDownSandbox :: FilePath -> IO ()
+tearDownSandbox path = removePathForcibly path
 
 -- | Create an uncompressed ustar archive of @root@ (entries relative to root).
 packDirectory :: FilePath -> IO ByteString

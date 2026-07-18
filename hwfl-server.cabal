@@ -34,6 +34,7 @@ library
         HwflServer.Config
         HwflServer.Db
         HwflServer.Hwfl.Bridge
+        HwflServer.Runs
         HwflServer.Sandbox
         HwflServer.Workflows
         HwflServer.Workspaces
@@ -84,10 +85,12 @@ test-suite hwfl-server-test
     other-modules:
         HwflServer.BlobStoreSpec
         HwflServer.BridgeSpec
+        HwflServer.RunsSpec
         HwflServer.WorkflowsSpec
         HwflServer.WorkspacesSpec
     build-depends:
         base,
+        aeson,
         bytestring,
         directory,
         filepath,
