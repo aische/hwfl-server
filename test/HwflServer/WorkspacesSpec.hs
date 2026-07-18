@@ -14,14 +14,20 @@ import HwflServer.Db
 import HwflServer.Sandbox (packDirectory)
 import HwflServer.Workspaces
   ( CreateWorkspaceRequest (..),
+    TipFileEntry (..),
+    TipFilesResponse (..),
     TipResponse (..),
     WorkspaceDetail (..),
     WorkspaceError (..),
+    WorkspaceSummary (..),
     createTipFromArchive,
     createWorkspace,
     downloadCurrentTip,
     getTip,
     getWorkspace,
+    listTipFiles,
+    listWorkspaces,
+    readTipFile,
     softDeleteWorkspace,
   )
 import System.Directory (createDirectoryIfMissing)
@@ -93,6 +99,35 @@ spec = describe "workspaces + tips (Postgres)" $ do
                   case downloaded of
                     Right bytes -> bytes `shouldBe` archive
                     Left err -> expectationFailure (show err)
+
+                  listed <- listTipFiles db store tenantId wid (tresId tip1)
+                  case listed of
+                    Left err -> expectationFailure (show err)
+                    Right TipFilesResponse {tfrFiles} -> do
+                      map tfePath tfrFiles `shouldContain` ["hello.txt"]
+                      readBack <-
+                        readTipFile
+                          db
+                          store
+                          tenantId
+                          wid
+                          (tresId tip1)
+                          ["hello.txt"]
+                      case readBack of
+                        Right contents -> contents `shouldBe` "hello workspace"
+                        Left err -> expectationFailure (show err)
+                      missing <-
+                        readTipFile
+                          db
+                          store
+                          tenantId
+                          wid
+                          (tresId tip1)
+                          ["missing.txt"]
+                      missing `shouldBe` Left TipFileNotFound
+
+                  listedWs <- listWorkspaces db tenantId
+                  any (\w -> w.wsId == wid) listedWs `shouldBe` True
 
                   -- Second tip parents the first and becomes current.
                   let filesDir2 = dir </> "tip-files-2"

@@ -6,6 +6,9 @@ module HwflServer.Sandbox
     tearDownSandbox,
     packDirectory,
     extractArchive,
+    listArchiveEntries,
+    readArchiveFile,
+    ArchiveEntry (..),
     WarmSandbox (..),
   )
 where
@@ -15,6 +18,7 @@ import Control.Monad (when)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
+import Data.List (find)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.UUID (UUID)
@@ -27,7 +31,7 @@ import System.Directory
     listDirectory,
     removePathForcibly,
   )
-import System.FilePath ((</>))
+import System.FilePath (joinPath, normalise, splitDirectories, (</>))
 
 data WarmSandbox = WarmSandbox
   { wsRoot :: FilePath,
@@ -156,6 +160,74 @@ extractArchive :: ByteString -> FilePath -> IO ()
 extractArchive archive dest = do
   createDirectoryIfMissing True dest
   Tar.unpack dest (Tar.read (LBS.fromStrict archive))
+
+data ArchiveEntry = ArchiveEntry
+  { aePath :: FilePath,
+    aeKind :: Text,
+    aeSize :: Maybe Integer
+  }
+  deriving stock (Eq, Show)
+
+-- | List file/directory entries inside an uncompressed ustar archive.
+listArchiveEntries :: ByteString -> Either Text [ArchiveEntry]
+listArchiveEntries archive =
+  Tar.foldEntries
+    (\e acc -> case acc of
+        Left err -> Left err
+        Right xs -> Right (entryToArchiveEntry e : xs))
+    (Right [])
+    (\err -> Left (T.pack (show err)))
+    (Tar.read (LBS.fromStrict archive))
+
+-- | Read one normal file from an uncompressed ustar archive.
+readArchiveFile :: ByteString -> FilePath -> Either Text ByteString
+readArchiveFile archive rawPath = do
+  rel <- sanitizeArchivePath rawPath
+  entries <-
+    Tar.foldEntries
+      (\e acc -> case acc of
+          Left err -> Left err
+          Right xs -> Right (e : xs))
+      (Right [])
+      (\err -> Left (T.pack (show err)))
+      (Tar.read (LBS.fromStrict archive))
+  case find (\e -> normalise (Tar.entryPath e) == normalise rel) entries of
+    Nothing -> Left "file not found in tip archive"
+    Just e -> case Tar.entryContent e of
+      Tar.NormalFile content _ -> Right (LBS.toStrict content)
+      Tar.Directory -> Left "path is a directory"
+      _ -> Left "unsupported archive entry type"
+
+entryToArchiveEntry :: Tar.Entry -> ArchiveEntry
+entryToArchiveEntry e =
+  case Tar.entryContent e of
+    Tar.NormalFile _ size ->
+      ArchiveEntry
+        { aePath = Tar.entryPath e,
+          aeKind = "file",
+          aeSize = Just (fromIntegral size)
+        }
+    Tar.Directory ->
+      ArchiveEntry
+        { aePath = Tar.entryPath e,
+          aeKind = "directory",
+          aeSize = Nothing
+        }
+    _ ->
+      ArchiveEntry
+        { aePath = Tar.entryPath e,
+          aeKind = "other",
+          aeSize = Nothing
+        }
+
+sanitizeArchivePath :: FilePath -> Either Text FilePath
+sanitizeArchivePath raw =
+  let parts = splitDirectories (normalise raw)
+   in if null parts || any unsafe parts
+        then Left "invalid path"
+        else Right (joinPath parts)
+  where
+    unsafe p = p == ".." || p == "/" || p == "\\"
 
 listRelative :: FilePath -> IO [FilePath]
 listRelative root = go ""

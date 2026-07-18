@@ -10,6 +10,7 @@ module HwflServer.Runs
     listRuns,
     getRun,
     resumeRun,
+    stepRun,
     approveRun,
     getRunMeta,
     getRunSpans,
@@ -68,6 +69,7 @@ import HwflServer.Hwfl.Bridge
     resumeDriver,
     runDriver,
     showDriver,
+    stepDriver,
     validateProviderName,
   )
 import HwflServer.Hwfl.ObserverBus (ObserverBus, busObserver)
@@ -380,6 +382,40 @@ resumeRun cfg db store bus tenant runId = do
               ( Conflict
                   "conflict"
                   ("cannot resume run in status " <> other)
+              )
+
+stepRun ::
+  Config ->
+  Db ->
+  BlobStore ->
+  ObserverBus ->
+  TenantId ->
+  UUID ->
+  IO (Either RunError RunResponse)
+stepRun cfg db store bus tenant runId = do
+  mRow <-
+    runSession db $
+      Session.statement (unTenantId tenant, runId) getRunStatement
+  case mRow of
+    Nothing -> pure (Left RunNotFound)
+    Just row ->
+      case row.rowStatus of
+        "paused" ->
+          continueExisting cfg db store bus tenant row $ \ws hid provider obs ->
+            stepDriver ws hid provider obs
+        "awaiting_confirm" ->
+          pure $
+            Left
+              ( Conflict
+                  "awaiting_confirm"
+                  "run is awaiting confirm; call approve instead of step"
+              )
+        other ->
+          pure $
+            Left
+              ( Conflict
+                  "conflict"
+                  ("cannot step run in status " <> other)
               )
 
 approveRun ::

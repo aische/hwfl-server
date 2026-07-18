@@ -40,6 +40,7 @@ import HwflServer.Runs
     getRunSnapshot,
     getRunSpans,
     resumeRun,
+    stepRun,
     tearDownIdleSandboxes,
   )
 import HwflServer.Worker (processNextJob)
@@ -53,13 +54,18 @@ import HwflServer.Workflows
   )
 import HwflServer.Workspaces
   ( CreateWorkspaceRequest (..),
+    TipResponse (..),
     WorkspaceDetail (..),
+    createTipFromArchive,
     createWorkspace,
   )
-import System.Directory (doesDirectoryExist)
+import HwflServer.Sandbox (packDirectory)
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist)
 import System.Environment (lookupEnv)
+import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
+import Data.ByteString qualified as BS
 
 jsonTextField :: Text -> Value -> Maybe Text
 jsonTextField name = \case
@@ -179,6 +185,77 @@ spec = describe "runs (Postgres)" $ do
               }
       resumed <- resumeRun cfg db store bus tenantId (rrId paused)
       case resumed of
+        Left (Conflict "awaiting_confirm" _) -> pure ()
+        other -> expectationFailure ("expected conflict, got: " <> show other)
+
+  it "steps a paused StepOnce run to completion" $
+    withDb $ \cfg db store bus tenantId -> do
+      (wid, rid, wsid) <- setupWorkflow cfg db store tenantId "run-step" "step-demo"
+      let tipDir = cfg.cfgDataRoot </> "tip-step"
+      createDirectoryIfMissing True tipDir
+      BS.writeFile (tipDir </> "a.txt") "A"
+      BS.writeFile (tipDir </> "b.txt") "B"
+      BS.writeFile (tipDir </> "c.txt") "C"
+      archive <- packDirectory tipDir
+      tipResult <- createTipFromArchive db store tenantId wsid archive
+      tipId <- case tipResult of
+        Left err -> fail ("create tip: " <> show err)
+        Right tip -> pure (tresId tip)
+      paused <-
+        expectSync
+          =<< createAndStartRun
+            cfg
+            db
+            store
+            bus
+            tenantId
+            CreateRunRequest
+              { crrWorkflowId = wid,
+                crrWorkflowRevisionId = Just rid,
+                crrWorkspaceId = wsid,
+                crrWorkspaceTipId = Just tipId,
+                crrInputs = object [],
+                crrMode = "step",
+                crrProvider = "mock",
+                crrSkipCheck = False,
+                crrCost = False,
+                crrAsync = False,
+                crrClientRequestId = Nothing
+              }
+      case rrStatus paused of
+        "completed" -> pure () -- tiny machines may finish in one StepOnce
+        "paused" -> do
+          final <- stepUntilDone cfg db store bus tenantId (rrId paused) 20
+          rrStatus final `shouldBe` "completed"
+        other ->
+          expectationFailure ("expected paused or completed, got: " <> T.unpack other)
+
+  it "rejects step while awaiting confirm" $
+    withDb $ \cfg db store bus tenantId -> do
+      (wid, rid, wsid) <- setupWorkflow cfg db store tenantId "run-confirm" "confirm-step"
+      paused <-
+        expectSync
+          =<< createAndStartRun
+            cfg
+            db
+            store
+            bus
+            tenantId
+            CreateRunRequest
+              { crrWorkflowId = wid,
+                crrWorkflowRevisionId = Just rid,
+                crrWorkspaceId = wsid,
+                crrWorkspaceTipId = Nothing,
+                crrInputs = object [],
+                crrMode = "run",
+                crrProvider = "mock",
+                crrSkipCheck = False,
+                crrCost = False,
+                crrAsync = False,
+                crrClientRequestId = Nothing
+              }
+      stepped <- stepRun cfg db store bus tenantId (rrId paused)
+      case stepped of
         Left (Conflict "awaiting_confirm" _) -> pure ()
         other -> expectationFailure ("expected conflict, got: " <> show other)
 
@@ -460,6 +537,27 @@ setupWorkflow cfg db store tenantId fixtureKey workflowName = do
             Left err -> fail ("create workspace: " <> show err)
             Right ws ->
               pure (wsId summary, rresId rev, wdId ws)
+
+stepUntilDone ::
+  Config ->
+  Db ->
+  BlobStore ->
+  ObserverBus ->
+  TenantId ->
+  UUID ->
+  Int ->
+  IO RunResponse
+stepUntilDone _ _ _ _ _ _ 0 =
+  fail "stepUntilDone: exceeded max steps"
+stepUntilDone cfg db store bus tenantId runId n = do
+  result <- stepRun cfg db store bus tenantId runId
+  case result of
+    Left err -> fail ("step: " <> show err)
+    Right r ->
+      case r.rrStatus of
+        "completed" -> pure r
+        "paused" -> stepUntilDone cfg db store bus tenantId runId (n - 1)
+        other -> fail ("stepUntilDone: unexpected status " <> T.unpack other)
 
 drainEvents :: TChan LiveEvent -> Int -> IO [LiveEvent]
 drainEvents _ 0 = pure []

@@ -9,6 +9,7 @@ module HwflServer.Hwfl.Bridge
     validateProviderName,
     runDriver,
     resumeDriver,
+    stepDriver,
     approveDriver,
     outcomeStatus,
     outcomeConfirm,
@@ -53,6 +54,7 @@ import Hwfl.Driver
     driverResume,
     driverRun,
     driverShow,
+    driverStep,
     renderDriverError,
     runRef,
     storeRunId,
@@ -200,6 +202,10 @@ runDriver target workspace inputs provider skipCheck cost mode mRunId observer =
 resumeDriver :: FilePath -> Text -> LlmProvider -> Observer -> IO RunOutcome
 resumeDriver workspace hwflRunId provider observer =
   driverResume workspace hwflRunId provider "model-catalog.json" observer
+
+stepDriver :: FilePath -> Text -> LlmProvider -> Observer -> IO RunOutcome
+stepDriver workspace hwflRunId provider observer =
+  driverStep workspace hwflRunId provider "model-catalog.json" observer
 
 approveDriver :: FilePath -> Text -> Bool -> LlmProvider -> Observer -> IO RunOutcome
 approveDriver workspace hwflRunId yes provider observer =

@@ -56,8 +56,10 @@ import HwflServer.Workflows
   )
 import HwflServer.Workspaces
   ( CreateWorkspaceRequest,
+    TipFilesResponse,
     TipResponse,
     WorkspaceDetail,
+    WorkspaceSummary,
   )
 import HwflServer.Workspaces qualified as Workspaces
 import Servant
@@ -164,12 +166,19 @@ type WorkspacesApi =
     :> "workspaces"
     :> AuthHeader
     :> ( ReqBody '[JSON] CreateWorkspaceRequest :> Post '[JSON] WorkspaceDetail
+           :<|> Get '[JSON] [WorkspaceSummary]
            :<|> Capture "workspace_id" UUID
              :> ( Get '[JSON] WorkspaceDetail
                     :<|> Delete '[JSON] Workspaces.SoftDeleteResponse
                     :<|> "tips"
                       :> ( ReqBody '[OctetStream] ByteString :> Post '[JSON] TipResponse
-                             :<|> Capture "tip_id" UUID :> Get '[JSON] TipResponse
+                             :<|> Capture "tip_id" UUID
+                               :> ( Get '[JSON] TipResponse
+                                      :<|> "files"
+                                        :> ( Get '[JSON] TipFilesResponse
+                                               :<|> CaptureAll "path" Text :> Get '[OctetStream] ByteString
+                                           )
+                                  )
                          )
                     :<|> "download" :> Get '[OctetStream] ByteString
                 )
@@ -184,6 +193,7 @@ type RunsApi =
            :<|> Get '[JSON] [RunResponse]
            :<|> Capture "run_id" UUID
              :> ( Get '[JSON] RunResponse
+                    :<|> "step" :> Post '[JSON] RunResponse
                     :<|> "resume" :> Post '[JSON] RunResponse
                     :<|> "approve" :> ReqBody '[JSON] ApproveRequest :> Post '[JSON] RunResponse
                     :<|> "meta" :> Get '[JSON] Aeson.Value
@@ -392,6 +402,7 @@ requireAuth env authHeader =
 workspacesServer :: Env -> Maybe Text -> Server WorkspacesApi'sTail
 workspacesServer env authHeader =
   createWorkspaceH
+    :<|> listWorkspacesH
     :<|> workspaceById
   where
     createWorkspaceH req = do
@@ -402,6 +413,10 @@ workspacesServer env authHeader =
       case result of
         Left err -> throwWorkspaceError err
         Right w -> pure w
+
+    listWorkspacesH = do
+      requireAuth env authHeader
+      liftIO $ Workspaces.listWorkspaces env.envDb env.envTenantId
 
     workspaceById workspaceId =
       getWorkspaceH
@@ -429,7 +444,7 @@ workspacesServer env authHeader =
 
         tipsH =
           createTipH
-            :<|> getTipH
+            :<|> tipById
           where
             createTipH archive = do
               requireAuth env authHeader
@@ -445,14 +460,51 @@ workspacesServer env authHeader =
                 Left err -> throwWorkspaceError err
                 Right tip -> pure tip
 
-            getTipH tipId = do
-              requireAuth env authHeader
-              result <-
-                liftIO $
-                  Workspaces.getTip env.envDb env.envTenantId workspaceId tipId
-              case result of
-                Left err -> throwWorkspaceError err
-                Right tip -> pure tip
+            tipById tipId =
+              getTipH
+                :<|> tipFilesH
+              where
+                getTipH = do
+                  requireAuth env authHeader
+                  result <-
+                    liftIO $
+                      Workspaces.getTip env.envDb env.envTenantId workspaceId tipId
+                  case result of
+                    Left err -> throwWorkspaceError err
+                    Right tip -> pure tip
+
+                tipFilesH =
+                  listTipFilesH
+                    :<|> readTipFileH
+                  where
+                    listTipFilesH = do
+                      requireAuth env authHeader
+                      result <-
+                        liftIO $
+                          Workspaces.listTipFiles
+                            env.envDb
+                            env.envBlobStore
+                            env.envTenantId
+                            workspaceId
+                            tipId
+                      case result of
+                        Left err -> throwWorkspaceError err
+                        Right files -> pure files
+
+                    readTipFileH pathSegments = do
+                      requireAuth env authHeader
+                      result <-
+                        liftIO $
+                          Workspaces.readTipFile
+                            env.envDb
+                            env.envBlobStore
+                            env.envTenantId
+                            workspaceId
+                            tipId
+                            pathSegments
+                      case result of
+                        Left err -> throwWorkspaceError err
+                        Right bytes -> pure bytes
 
         downloadH = do
           requireAuth env authHeader
@@ -469,12 +521,19 @@ workspacesServer env authHeader =
 
 type WorkspacesApi'sTail =
   ReqBody '[JSON] CreateWorkspaceRequest :> Post '[JSON] WorkspaceDetail
+    :<|> Get '[JSON] [WorkspaceSummary]
     :<|> Capture "workspace_id" UUID
       :> ( Get '[JSON] WorkspaceDetail
              :<|> Delete '[JSON] Workspaces.SoftDeleteResponse
              :<|> "tips"
                :> ( ReqBody '[OctetStream] ByteString :> Post '[JSON] TipResponse
-                      :<|> Capture "tip_id" UUID :> Get '[JSON] TipResponse
+                      :<|> Capture "tip_id" UUID
+                        :> ( Get '[JSON] TipResponse
+                               :<|> "files"
+                                 :> ( Get '[JSON] TipFilesResponse
+                                        :<|> CaptureAll "path" Text :> Get '[OctetStream] ByteString
+                                    )
+                           )
                   )
              :<|> "download" :> Get '[OctetStream] ByteString
          )
@@ -507,6 +566,7 @@ runsServer env authHeader =
 
     runById runId =
       getRunH
+        :<|> stepH
         :<|> resumeH
         :<|> approveH
         :<|> metaH
@@ -520,6 +580,21 @@ runsServer env authHeader =
           case result of
             Left err -> throwRunError err
             Right r -> pure r
+
+        stepH = do
+          requireAuth env authHeader
+          result <-
+            liftIO $
+              Runs.stepRun
+                env.envConfig
+                env.envDb
+                env.envBlobStore
+                env.envObserverBus
+                env.envTenantId
+                runId
+          case result of
+            Left err -> throwRunError err
+            Right r -> respondRun r
 
         resumeH = do
           requireAuth env authHeader
@@ -619,6 +694,7 @@ type RunsApi'sTail =
     :<|> Get '[JSON] [RunResponse]
     :<|> Capture "run_id" UUID
       :> ( Get '[JSON] RunResponse
+             :<|> "step" :> Post '[JSON] RunResponse
              :<|> "resume" :> Post '[JSON] RunResponse
              :<|> "approve" :> ReqBody '[JSON] ApproveRequest :> Post '[JSON] RunResponse
              :<|> "meta" :> Get '[JSON] Aeson.Value
@@ -741,6 +817,8 @@ throwWorkspaceError = \case
     throwJsonError err404 "not_found" "workspace not found"
   Workspaces.TipNotFound ->
     throwJsonError err404 "not_found" "workspace tip not found"
+  Workspaces.TipFileNotFound ->
+    throwJsonError err404 "not_found" "file not found in tip"
   Workspaces.NoCurrentTip ->
     throwJsonError err404 "no_current_tip" "workspace has no current tip"
   Workspaces.ValidationError code message ->

@@ -7,14 +7,20 @@ module HwflServer.Workspaces
     CreateWorkspaceRequest (..),
     SoftDeleteResponse (..),
     TipResponse (..),
+    TipFileEntry (..),
+    TipFilesResponse (..),
+    WorkspaceSummary (..),
     WorkspaceDetail (..),
     WorkspaceError (..),
     createWorkspace,
+    listWorkspaces,
     getWorkspace,
     softDeleteWorkspace,
     createTipFromArchive,
     getTip,
     downloadCurrentTip,
+    listTipFiles,
+    readTipFile,
   )
 where
 
@@ -32,6 +38,12 @@ import Hasql.Session qualified as Session
 import Hasql.Statement qualified as Statement
 import HwflServer.BlobStore (BlobId (..), BlobStore (..))
 import HwflServer.Db (Db, TenantId (..), runSession)
+import HwflServer.Sandbox
+  ( ArchiveEntry (..),
+    listArchiveEntries,
+    readArchiveFile,
+  )
+import System.FilePath (joinPath)
 
 newtype WorkspaceId = WorkspaceId {unWorkspaceId :: UUID}
   deriving stock (Eq, Show)
@@ -107,6 +119,53 @@ tipToResponse t =
       tresCreatedAt = t.trCreatedAt
     }
 
+data WorkspaceSummary = WorkspaceSummary
+  { wsId :: UUID,
+    wsName :: Maybe Text,
+    wsCurrentTipId :: Maybe UUID,
+    wsCreatedAt :: UTCTime,
+    wsUpdatedAt :: UTCTime
+  }
+  deriving stock (Eq, Show)
+
+instance ToJSON WorkspaceSummary where
+  toJSON w =
+    object
+      [ "id" .= show w.wsId,
+        "name" .= w.wsName,
+        "current_tip_id" .= fmap show w.wsCurrentTipId,
+        "created_at" .= w.wsCreatedAt,
+        "updated_at" .= w.wsUpdatedAt
+      ]
+
+data TipFileEntry = TipFileEntry
+  { tfePath :: Text,
+    tfeKind :: Text,
+    tfeSize :: Maybe Integer
+  }
+  deriving stock (Eq, Show)
+
+instance ToJSON TipFileEntry where
+  toJSON e =
+    object $
+      [ "path" .= e.tfePath,
+        "kind" .= e.tfeKind
+      ]
+        ++ maybe [] (\s -> ["size" .= s]) e.tfeSize
+
+data TipFilesResponse = TipFilesResponse
+  { tfrTipId :: UUID,
+    tfrFiles :: [TipFileEntry]
+  }
+  deriving stock (Eq, Show)
+
+instance ToJSON TipFilesResponse where
+  toJSON r =
+    object
+      [ "tip_id" .= show r.tfrTipId,
+        "files" .= r.tfrFiles
+      ]
+
 data WorkspaceDetail = WorkspaceDetail
   { wdId :: UUID,
     wdName :: Maybe Text,
@@ -131,6 +190,7 @@ instance ToJSON WorkspaceDetail where
 data WorkspaceError
   = WorkspaceNotFound
   | TipNotFound
+  | TipFileNotFound
   | NoCurrentTip
   | ValidationError Text Text
   deriving stock (Eq, Show)
@@ -156,6 +216,11 @@ createWorkspace db tenant req = do
           wdCreatedAt = row.wrCreatedAt,
           wdUpdatedAt = row.wrUpdatedAt
         }
+
+listWorkspaces :: Db -> TenantId -> IO [WorkspaceSummary]
+listWorkspaces db tenant =
+  runSession db $
+    Session.statement (unTenantId tenant) listWorkspacesStatement
 
 getWorkspace :: Db -> TenantId -> UUID -> IO (Either WorkspaceError WorkspaceDetail)
 getWorkspace db tenant workspaceId = do
@@ -278,6 +343,80 @@ downloadCurrentTip db store tenant workspaceId = do
           Nothing -> pure (Left TipNotFound)
           Just tip -> Right <$> store.bsGet (BlobId tip.trBlobId)
 
+listTipFiles ::
+  Db ->
+  BlobStore ->
+  TenantId ->
+  UUID ->
+  UUID ->
+  IO (Either WorkspaceError TipFilesResponse)
+listTipFiles db store tenant workspaceId tipId = do
+  result <- loadTipBlob db store tenant workspaceId tipId
+  pure $ case result of
+    Left err -> Left err
+    Right archive -> case listArchiveEntries archive of
+      Left msg -> Left (ValidationError "invalid_archive" msg)
+      Right entries ->
+        Right
+          TipFilesResponse
+            { tfrTipId = tipId,
+              tfrFiles = map toTipFileEntry (reverse entries)
+            }
+
+readTipFile ::
+  Db ->
+  BlobStore ->
+  TenantId ->
+  UUID ->
+  UUID ->
+  [Text] ->
+  IO (Either WorkspaceError ByteString)
+readTipFile db store tenant workspaceId tipId pathSegments = do
+  let relPath = joinPath (map T.unpack pathSegments)
+  if null pathSegments
+    then pure (Left (ValidationError "invalid_path" "file path is required"))
+    else do
+      result <- loadTipBlob db store tenant workspaceId tipId
+      case result of
+        Left err -> pure (Left err)
+        Right archive -> case readArchiveFile archive relPath of
+          Left "file not found in tip archive" -> pure (Left TipFileNotFound)
+          Left "path is a directory" ->
+            pure (Left (ValidationError "is_directory" "path is a directory"))
+          Left "invalid path" ->
+            pure (Left (ValidationError "invalid_path" "invalid path"))
+          Left msg -> pure (Left (ValidationError "invalid_archive" msg))
+          Right bytes -> pure (Right bytes)
+
+loadTipBlob ::
+  Db ->
+  BlobStore ->
+  TenantId ->
+  UUID ->
+  UUID ->
+  IO (Either WorkspaceError ByteString)
+loadTipBlob db store tenant workspaceId tipId = do
+  owned <- workspaceOwned db tenant workspaceId
+  if not owned
+    then pure (Left WorkspaceNotFound)
+    else do
+      mRow <-
+        runSession db $
+          Session.statement
+            (unTenantId tenant, workspaceId, tipId)
+            getTipStatement
+      case mRow of
+        Nothing -> pure (Left TipNotFound)
+        Just tip -> Right <$> store.bsGet (BlobId tip.trBlobId)
+
+toTipFileEntry :: ArchiveEntry -> TipFileEntry
+toTipFileEntry e =
+  TipFileEntry
+    { tfePath = T.pack e.aePath,
+      tfeKind = e.aeKind,
+      tfeSize = e.aeSize
+    }
+
 workspaceOwned :: Db -> TenantId -> UUID -> IO Bool
 workspaceOwned db tenant workspaceId =
   runSession db $
@@ -316,6 +455,23 @@ insertWorkspaceStatement =
         <> (snd >$< E.param (E.nullable E.text))
     )
     (D.singleRow workspaceRowDecoder)
+
+listWorkspacesStatement :: Statement.Statement UUID [WorkspaceSummary]
+listWorkspacesStatement =
+  Statement.preparable
+    "SELECT id, name, current_tip_id, created_at, updated_at \
+    \FROM workspaces \
+    \WHERE tenant_id = $1 AND deleted_at IS NULL \
+    \ORDER BY created_at DESC"
+    (E.param (E.nonNullable E.uuid))
+    ( D.rowList $
+        WorkspaceSummary
+          <$> D.column (D.nonNullable D.uuid)
+          <*> D.column (D.nullable D.text)
+          <*> D.column (D.nullable D.uuid)
+          <*> D.column (D.nonNullable D.timestamptz)
+          <*> D.column (D.nonNullable D.timestamptz)
+    )
 
 getWorkspaceStatement :: Statement.Statement (UUID, UUID) (Maybe WorkspaceRow)
 getWorkspaceStatement =
