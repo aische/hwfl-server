@@ -1,0 +1,31 @@
+---
+description: Do not edit sibling/other repos; hand off with a pasteable prompt instead
+alwaysApply: true
+---
+
+# Other repositories
+
+This workspace is **hwfl-server** only.
+
+## Do not
+
+- Edit, create, or delete files outside this repository (e.g. sibling
+  `../hwfl`) unless the user **explicitly** asks to change that repo
+- “Drive-by” fix bugs, tests, or docs in dependencies by writing into
+  their trees
+
+## If a change is needed elsewhere
+
+1. Stop — do not apply the patch in the other repo
+2. Give the user a **pasteable prompt** for a separate Cursor instance
+   opened on that project, including:
+   - What broke / why the change is needed (from this repo’s perspective)
+   - Exact files / behaviour to change
+   - How to verify (tests to run or add)
+   - Docs to update there (`STATUS` / `TASKS` / log) so that repo stays in sync
+3. Optionally note a temporary workaround in *this* repo if one exists
+
+## Exception
+
+Only edit another repository when the user clearly says to (e.g. “fix this
+in hwfl” or “change both repos”).
