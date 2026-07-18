@@ -13,6 +13,9 @@ docker compose up -d
 # cabal run will apply sql/schema.sql if tenants is missing
 
 cp .env.example .env   # or edit .env (gitignored)
+# For provider=simple: put API keys in .env and ensure model-catalog.json
+# exists at HWFL_SERVER_MODEL_CATALOG (default: ./model-catalog.json), or
+# include model-catalog.json in the uploaded workflow revision.
 cabal run hwfl-server
 ```
 

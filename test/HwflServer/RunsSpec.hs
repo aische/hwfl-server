@@ -496,7 +496,8 @@ withDb action = do
                   cfgLocalImportRoots = ["fixtures"],
                   cfgSandboxIdleTtlSec = 300,
                   cfgSseHeartbeatSec = 15,
-                  cfgWorkerId = "test-worker"
+                  cfgWorkerId = "test-worker",
+                  cfgModelCatalog = "model-catalog.json"
                 }
         action cfg db store bus tenantId
       closeDb db

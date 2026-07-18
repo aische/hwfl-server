@@ -5,6 +5,7 @@ module HwflServer.Hwfl.Bridge
     CheckErrorBody (..),
     checkProjectPath,
     inputsFromJson,
+    resolveModelCatalog,
     resolveProvider,
     validateProviderName,
     runDriver,
@@ -72,6 +73,7 @@ import Hwfl.Runtime.Eval (StepMode (..))
 import Hwfl.Runtime.Machine (ConfirmRequest (..), MachineStatus (..), PauseReason (..))
 import Hwfl.Runtime.Snapshot (snapshotToJson)
 import Hwfl.SkillCatalog (SkillCatalog (..))
+import System.Directory (doesFileExist)
 import System.FilePath ((</>))
 
 data CheckSummary = CheckSummary
@@ -166,13 +168,21 @@ validateProviderName name =
     other ->
       Left ("unsupported provider: " <> other <> " (supported: mock, simple)")
 
--- | Build a provider. @catalogDir@ is the materialized project directory
--- (used for the simple provider model catalog).
+-- | Prefer @projectDir/model-catalog.json@ when present; otherwise the
+-- server-global catalog path.
+resolveModelCatalog :: FilePath -> FilePath -> IO FilePath
+resolveModelCatalog globalCatalog projectDir = do
+  let local = projectDir </> "model-catalog.json"
+  exists <- doesFileExist local
+  pure $ if exists then local else globalCatalog
+
+-- | Build a provider. @catalogPath@ is the resolved model catalog file
+-- (revision-local override or server global).
 resolveProvider :: FilePath -> Text -> IO (Either Text LlmProvider)
-resolveProvider catalogDir name =
+resolveProvider catalogPath name =
   case T.toLower name of
     "mock" -> pure (Right mockProvider)
-    "simple" -> mkSimpleProvider (catalogDir </> "model-catalog.json")
+    "simple" -> mkSimpleProvider catalogPath
     other ->
       pure $
         Left ("unsupported provider: " <> other <> " (supported: mock, simple)")
@@ -182,34 +192,36 @@ runDriver ::
   FilePath ->
   [(Ident, Value)] ->
   LlmProvider ->
+  FilePath ->
   Bool ->
   Bool ->
   StepMode ->
   Maybe Text ->
   Observer ->
   IO (Either DriverError RunOutcome)
-runDriver target workspace inputs provider skipCheck cost mode mRunId observer =
+runDriver target workspace inputs provider catalogPath skipCheck cost mode mRunId observer =
   driverRun
     (defaultDriverRunRequest target workspace provider)
       { drrInputs = inputs,
         drrSkipCheck = skipCheck,
         drrCost = cost,
         drrMode = mode,
+        drrModelCatalog = catalogPath,
         drrObserver = observer,
         drrRunId = mRunId
       }
 
-resumeDriver :: FilePath -> Text -> LlmProvider -> Observer -> IO RunOutcome
-resumeDriver workspace hwflRunId provider observer =
-  driverResume workspace hwflRunId provider "model-catalog.json" observer
+resumeDriver :: FilePath -> Text -> LlmProvider -> FilePath -> Observer -> IO RunOutcome
+resumeDriver workspace hwflRunId provider catalogPath observer =
+  driverResume workspace hwflRunId provider catalogPath observer
 
-stepDriver :: FilePath -> Text -> LlmProvider -> Observer -> IO RunOutcome
-stepDriver workspace hwflRunId provider observer =
-  driverStep workspace hwflRunId provider "model-catalog.json" observer
+stepDriver :: FilePath -> Text -> LlmProvider -> FilePath -> Observer -> IO RunOutcome
+stepDriver workspace hwflRunId provider catalogPath observer =
+  driverStep workspace hwflRunId provider catalogPath observer
 
-approveDriver :: FilePath -> Text -> Bool -> LlmProvider -> Observer -> IO RunOutcome
-approveDriver workspace hwflRunId yes provider observer =
-  driverApprove workspace hwflRunId yes provider "model-catalog.json" observer
+approveDriver :: FilePath -> Text -> Bool -> LlmProvider -> FilePath -> Observer -> IO RunOutcome
+approveDriver workspace hwflRunId yes provider catalogPath observer =
+  driverApprove workspace hwflRunId yes provider catalogPath observer
 
 outcomeStatus :: RunOutcome -> Text
 outcomeStatus = \case

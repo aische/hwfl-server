@@ -29,7 +29,10 @@ data Config = Config
     -- | SSE heartbeat interval.
     cfgSseHeartbeatSec :: Int,
     -- | Worker identity for job locks.
-    cfgWorkerId :: Text
+    cfgWorkerId :: Text,
+    -- | Global llm-simple model catalog. Revision-local
+    -- @model-catalog.json@ overrides this when present.
+    cfgModelCatalog :: FilePath
   }
   deriving stock (Eq, Show)
 
@@ -50,6 +53,7 @@ loadConfig = do
   idleTtl <- envOr "HWFL_SERVER_SANDBOX_IDLE_TTL_SEC" "300"
   heartbeat <- envOr "HWFL_SERVER_SSE_HEARTBEAT_SEC" "15"
   workerId <- envOr "HWFL_SERVER_WORKER_ID" "worker-1"
+  modelCatalog <- envOr "HWFL_SERVER_MODEL_CATALOG" "model-catalog.json"
   let (host, port) = parseBind bind
       localRoots =
         filter (not . null) $
@@ -67,7 +71,8 @@ loadConfig = do
         cfgLocalImportRoots = localRoots,
         cfgSandboxIdleTtlSec = readIntOr idleTtl 300,
         cfgSseHeartbeatSec = readIntOr heartbeat 15,
-        cfgWorkerId = T.pack workerId
+        cfgWorkerId = T.pack workerId,
+        cfgModelCatalog = modelCatalog
       }
 
 envOr :: String -> String -> IO String

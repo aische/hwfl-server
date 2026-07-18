@@ -13,6 +13,8 @@ sandboxes for execution, HTTP + SSE over `Hwfl.Driver`. See [idea.md](idea.md).
 
 ## Done recently
 
+- Global `HWFL_SERVER_MODEL_CATALOG` with revision-local `model-catalog.json`
+  override for `simple` provider + `drrModelCatalog`
 - `GET /workspaces` list; tip browse (`…/tips/:id/files` + file read);
   `POST /runs/:id/step` via `driverStep`
 - Phase 2: ObserverBus + SSE; async `POST /runs`; idle sandbox TTL
@@ -36,3 +38,4 @@ None.
 - WebSocket, S3 BlobStore, multi-user auth (Phase 3+)
 - Lab experiment APIs (Phase 4)
 - Async resume/approve/step job kinds (HTTP sync for now; table supports them)
+- Upload archive normalize (strip wrapper dir / macOS junk)

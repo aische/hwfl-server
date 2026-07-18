@@ -30,7 +30,7 @@ awkward, fix hwfl and bump the path dependency.
 | `drrInputs` | JSON → `Value` (see domain spec) |
 | `drrProvider` | Server-constructed `LlmProvider` |
 | `drrSkipCheck` | Request flag (default false) |
-| `drrModelCatalog` | Path under revision tree if present |
+| `drrModelCatalog` | Resolved catalog path: revision-local `model-catalog.json` if present, else `HWFL_SERVER_MODEL_CATALOG` |
 | `drrMode` | `StepRun` (`run`) or `StepOnce` (`step`) |
 | `drrObserver` | ObserverBus → SSE + checkpoint hooks |
 | `drrCost` | Request flag |
@@ -131,6 +131,13 @@ or `resume`, not `approve`.
 - Construct `LlmProvider` in the server (`Mock`, `Simple`, …).
 - API keys only in server env / secret store — never in revision trees or
   request bodies.
+- Model catalog for `simple`:
+  1. If the materialized revision has `model-catalog.json` at project root,
+     use that (workflow override).
+  2. Otherwise use the server global path from
+     `HWFL_SERVER_MODEL_CATALOG` (default `model-catalog.json`, cwd-relative
+     or absolute).
+- The same resolved path is passed as `drrModelCatalog` for pricing.
 - CI / Phase 1: mock provider, offline.
 
 ---

@@ -65,6 +65,7 @@ import HwflServer.Hwfl.Bridge
     readMetaJson,
     readRedactedSnapshotJson,
     readSpansJson,
+    resolveModelCatalog,
     resolveProvider,
     resumeDriver,
     runDriver,
@@ -367,8 +368,8 @@ resumeRun cfg db store bus tenant runId = do
     Just row ->
       case row.rowStatus of
         "paused" ->
-          continueExisting cfg db store bus tenant row $ \ws hid provider obs ->
-            resumeDriver ws hid provider obs
+          continueExisting cfg db store bus tenant row $ \ws hid provider catalog obs ->
+            resumeDriver ws hid provider catalog obs
         "awaiting_confirm" ->
           pure $
             Left
@@ -401,8 +402,8 @@ stepRun cfg db store bus tenant runId = do
     Just row ->
       case row.rowStatus of
         "paused" ->
-          continueExisting cfg db store bus tenant row $ \ws hid provider obs ->
-            stepDriver ws hid provider obs
+          continueExisting cfg db store bus tenant row $ \ws hid provider catalog obs ->
+            stepDriver ws hid provider catalog obs
         "awaiting_confirm" ->
           pure $
             Left
@@ -454,8 +455,8 @@ approveRun cfg db store bus tenant runId req actorLabel = do
                       row.rowConfirmDetail
                     )
                     insertApproveEventStatement
-              continueExisting cfg db store bus tenant row $ \ws hid' provider obs ->
-                approveDriver ws hid' req.arYes provider obs
+              continueExisting cfg db store bus tenant row $ \ws hid' provider catalog obs ->
+                approveDriver ws hid' req.arYes provider catalog obs
         other ->
           pure $
             Left
@@ -784,7 +785,8 @@ executeStart cfg db store bus tenant row rev tipInfo inputs mode = do
       revisionArchive
       tipArchive
       Nothing
-  providerResult <- resolveProvider warm.wsProjectDir row.rowProviderName
+  catalogPath <- resolveModelCatalog cfg.cfgModelCatalog warm.wsProjectDir
+  providerResult <- resolveProvider catalogPath row.rowProviderName
   case providerResult of
     Left msg -> do
       tearDownSandbox warm.wsRoot
@@ -808,6 +810,7 @@ executeStart cfg db store bus tenant row rev tipInfo inputs mode = do
           warm.wsWorkspaceDir
           inputs
           provider
+          catalogPath
           row.rowSkipCheck
           row.rowCostEnabled
           mode
@@ -824,7 +827,7 @@ continueExisting ::
   ObserverBus ->
   TenantId ->
   RunRow ->
-  (FilePath -> Text -> LlmProvider -> Observer -> IO RunOutcome) ->
+  (FilePath -> Text -> LlmProvider -> FilePath -> Observer -> IO RunOutcome) ->
   IO (Either RunError RunResponse)
 continueExisting cfg db store bus tenant row drive = do
   case row.rowHwflRunId of
@@ -874,7 +877,8 @@ continueExisting cfg db store bus tenant row drive = do
                   Just (_, _, meta, snap, spans) ->
                     restoreRunStoreArtifacts store warm hid meta snap spans
                   _ -> pure ()
-              providerResult <- resolveProvider warm.wsProjectDir row.rowProviderName
+              catalogPath <- resolveModelCatalog cfg.cfgModelCatalog warm.wsProjectDir
+              providerResult <- resolveProvider catalogPath row.rowProviderName
               case providerResult of
                 Left msg -> do
                   tearDownSandbox warm.wsRoot
@@ -891,7 +895,7 @@ continueExisting cfg db store bus tenant row drive = do
                           Just (T.pack warm.wsRoot)
                         )
                         markRunningStatement
-                  outcome <- drive warm.wsWorkspaceDir hid provider observer
+                  outcome <- drive warm.wsWorkspaceDir hid provider catalogPath observer
                   finalizeOutcome db store tenant row warm outcome
 
 tearDownIdleOne ::
