@@ -10,13 +10,20 @@ module HwflServer.Runs
     getRun,
     resumeRun,
     approveRun,
+    getRunMeta,
+    getRunSpans,
+    getRunSnapshot,
+    getRunShow,
   )
 where
 
+import Control.Exception (bracket)
 import Data.Aeson (FromJSON (..), ToJSON (..), object, withObject, (.:), (.:?), (.=))
 import Data.Aeson qualified as Aeson
+import Data.Aeson.KeyMap qualified as KM
 import Data.ByteString qualified as BS
 import Data.Functor.Contravariant ((>$<))
+import Data.Int (Int32)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -28,7 +35,12 @@ import Hasql.Encoders qualified as E
 import Hasql.Session qualified as Session
 import Hasql.Statement qualified as Statement
 import Hwfl.Ast.Name (Ident)
-import Hwfl.Driver (DriverError (..), RunOutcome, renderDriverError)
+import Hwfl.Driver
+  ( DriverError (..),
+    RunOutcome,
+    SpanFilter (..),
+    renderDriverError,
+  )
 import Hwfl.Eval.Value (Value)
 import Hwfl.Llm.Provider (LlmProvider)
 import Hwfl.Runtime.Eval (StepMode (..))
@@ -43,16 +55,26 @@ import HwflServer.Hwfl.Bridge
     outcomeHwflRunId,
     outcomeStatus,
     outcomeSummary,
+    parseShowMode,
+    readMetaJson,
+    readRedactedSnapshotJson,
+    readSpansJson,
     resolveProvider,
     resumeDriver,
     runDriver,
+    showDriver,
   )
 import HwflServer.Sandbox
   ( WarmSandbox (..),
     ensureWarmRunSandbox,
     tearDownSandbox,
   )
-import System.Directory (doesFileExist)
+import System.Directory
+  ( createDirectoryIfMissing,
+    doesDirectoryExist,
+    doesFileExist,
+    removePathForcibly,
+  )
 import System.FilePath ((</>))
 
 newtype RunId = RunId {unRunId :: UUID}
@@ -211,10 +233,21 @@ data RunError
   | RevisionNotFound
   | WorkspaceNotFound
   | TipNotFound
+  | ArtifactsNotFound
   | ValidationError Text Text
   | Conflict Text Text
   | CheckFailed Text
   | DriverFailed Text Text
+  deriving stock (Eq, Show)
+
+-- | Blob pointers + warm path for cold/warm inspect.
+data InspectContext = InspectContext
+  { icHwflRunId :: Text,
+    icSandboxPath :: Maybe Text,
+    icMetaBlobId :: Maybe Text,
+    icSnapshotBlobId :: Maybe Text,
+    icSpansBlobId :: Maybe Text
+  }
   deriving stock (Eq, Show)
 
 rowToResponse :: RunRow -> RunResponse
@@ -376,6 +409,76 @@ approveRun cfg db store tenant runId req actorLabel = do
                   "conflict"
                   ("cannot approve run in status " <> other)
               )
+
+getRunMeta ::
+  Config ->
+  Db ->
+  BlobStore ->
+  TenantId ->
+  UUID ->
+  IO (Either RunError Aeson.Value)
+getRunMeta cfg db store tenant runId =
+  withInspectWorkspace cfg db store tenant runId $ \workspace hid -> do
+    mMeta <- readMetaJson workspace hid
+    pure $ case mMeta of
+      Nothing -> Left ArtifactsNotFound
+      Just v -> Right v
+
+getRunSpans ::
+  Config ->
+  Db ->
+  BlobStore ->
+  TenantId ->
+  UUID ->
+  Maybe Text ->
+  Maybe Text ->
+  Maybe Int ->
+  IO (Either RunError Aeson.Value)
+getRunSpans cfg db store tenant runId namePrefix kind limit =
+  withInspectWorkspace cfg db store tenant runId $ \workspace hid -> do
+    spans <-
+      readSpansJson
+        workspace
+        hid
+        SpanFilter
+          { sfNamePrefix = namePrefix,
+            sfKind = kind,
+            sfLimit = limit
+          }
+    pure (Right spans)
+
+getRunSnapshot ::
+  Config ->
+  Db ->
+  BlobStore ->
+  TenantId ->
+  UUID ->
+  IO (Either RunError Aeson.Value)
+getRunSnapshot cfg db store tenant runId =
+  withInspectWorkspace cfg db store tenant runId $ \workspace hid -> do
+    mSnap <- readRedactedSnapshotJson workspace hid
+    pure $ case mSnap of
+      Nothing -> Left ArtifactsNotFound
+      Just v -> Right v
+
+getRunShow ::
+  Config ->
+  Db ->
+  BlobStore ->
+  TenantId ->
+  UUID ->
+  Maybe Text ->
+  Maybe Text ->
+  IO (Either RunError Text)
+getRunShow cfg db store tenant runId mMode mFilter =
+  case parseShowMode mMode of
+    Left msg -> pure (Left (ValidationError "invalid_mode" msg))
+    Right mode ->
+      withInspectWorkspace cfg db store tenant runId $ \workspace hid -> do
+        result <- showDriver workspace hid mode mFilter
+        pure $ case result of
+          Left msg -> Left (DriverFailed "not_found" msg)
+          Right text -> Right text
 
 --------------------------------------------------------------------------------
 -- Internals
@@ -638,7 +741,7 @@ finalizeDriverError db store tenant row warm err = do
         DeParse {} -> "parse_failed"
         DeModule {} -> "check_failed"
       message = renderDriverError err
-  _ <- checkpointArtifacts store warm row
+  _ <- checkpointArtifacts db store tenant warm row
   tearDownSandbox warm.wsRoot
   updated <-
     runSession db $
@@ -681,7 +784,7 @@ finalizeOutcome db store tenant row warm outcome = do
         Just (c, m) -> (Just c, Just m)
         Nothing -> (Nothing, Nothing)
       terminal = status `elem` ["completed", "failed", "cancelled"]
-  _ <- checkpointArtifacts store warm row {rowHwflRunId = Just hwflRunId}
+  _ <- checkpointArtifacts db store tenant warm row {rowHwflRunId = Just hwflRunId}
   if terminal
     then tearDownSandbox warm.wsRoot
     else pure ()
@@ -710,27 +813,138 @@ finalizeOutcome db store tenant row warm outcome = do
     Nothing -> Left RunNotFound
     Just r -> Right (rowToResponse r {rowHwflRunId = Just hwflRunId})
 
--- | Best-effort: store snapshot.json / spans.jsonl when present.
-checkpointArtifacts :: BlobStore -> WarmSandbox -> RunRow -> IO ()
-checkpointArtifacts store warm row = do
+-- | Persist meta / snapshot / spans into BlobStore and update run pointers.
+checkpointArtifacts ::
+  Db ->
+  BlobStore ->
+  TenantId ->
+  WarmSandbox ->
+  RunRow ->
+  IO ()
+checkpointArtifacts db store tenant warm row = do
   case row.rowHwflRunId of
     Nothing -> pure ()
     Just hid -> do
       let runDir =
             warm.wsWorkspaceDir </> ".hwfl" </> "runs" </> T.unpack hid
+          metaPath = runDir </> "meta.json"
           snapPath = runDir </> "snapshot.json"
           spansPath = runDir </> "spans.jsonl"
-      snapExists <- doesFileExist snapPath
-      spansExists <- doesFileExist spansPath
+      metaBlob <- putFileIfExists store metaPath
+      snapBlob <- putFileIfExists store snapPath
+      spansBlob <- putFileIfExists store spansPath
+      snapSeq <- readSnapshotSeq snapPath
       _ <-
-        if snapExists
-          then Just <$> (BS.readFile snapPath >>= store.bsPut)
-          else pure Nothing
-      _ <-
-        if spansExists
-          then Just <$> (BS.readFile spansPath >>= store.bsPut)
-          else pure Nothing
+        runSession db $
+          Session.statement
+            ( unTenantId tenant,
+              row.rowId,
+              fmap unBlobId metaBlob,
+              fmap unBlobId snapBlob,
+              fmap unBlobId spansBlob,
+              snapSeq
+            )
+            updateArtifactsStatement
       pure ()
+
+putFileIfExists :: BlobStore -> FilePath -> IO (Maybe BlobId)
+putFileIfExists store path = do
+  exists <- doesFileExist path
+  if exists
+    then Just <$> (BS.readFile path >>= store.bsPut)
+    else pure Nothing
+
+readSnapshotSeq :: FilePath -> IO (Maybe Int32)
+readSnapshotSeq path = do
+  exists <- doesFileExist path
+  if not exists
+    then pure Nothing
+    else do
+      bs <- BS.readFile path
+      pure $ case Aeson.decodeStrict bs of
+        Just (Aeson.Object o) ->
+          case KM.lookup "seq" o of
+            Just (Aeson.Number n) -> Just (truncate n)
+            _ -> Nothing
+        _ -> Nothing
+
+withInspectWorkspace ::
+  Config ->
+  Db ->
+  BlobStore ->
+  TenantId ->
+  UUID ->
+  (FilePath -> Text -> IO (Either RunError a)) ->
+  IO (Either RunError a)
+withInspectWorkspace cfg db store tenant runId action = do
+  mRow <-
+    runSession db $
+      Session.statement (unTenantId tenant, runId) getInspectContextStatement
+  case mRow of
+    Nothing -> pure (Left RunNotFound)
+    Just (Nothing, _, _, _, _) ->
+      pure (Left ArtifactsNotFound)
+    Just (Just hid, sandbox, meta, snap, spans) -> do
+      let ctx =
+            InspectContext
+              { icHwflRunId = hid,
+                icSandboxPath = sandbox,
+                icMetaBlobId = meta,
+                icSnapshotBlobId = snap,
+                icSpansBlobId = spans
+              }
+      warmOk <- warmWorkspaceAvailable ctx
+      if warmOk
+        then
+          let workspace = T.unpack (fromMaybe "" ctx.icSandboxPath) </> "workspace"
+           in action workspace ctx.icHwflRunId
+        else restoreAndInspect cfg store ctx action
+
+warmWorkspaceAvailable :: InspectContext -> IO Bool
+warmWorkspaceAvailable ctx =
+  case ctx.icSandboxPath of
+    Nothing -> pure False
+    Just path -> do
+      let runDir =
+            T.unpack path
+              </> "workspace"
+              </> ".hwfl"
+              </> "runs"
+              </> T.unpack ctx.icHwflRunId
+      doesDirectoryExist runDir
+
+restoreAndInspect ::
+  Config ->
+  BlobStore ->
+  InspectContext ->
+  (FilePath -> Text -> IO (Either RunError a)) ->
+  IO (Either RunError a)
+restoreAndInspect cfg store ctx action = do
+  case (ctx.icMetaBlobId, ctx.icSnapshotBlobId) of
+    (Nothing, Nothing) -> pure (Left ArtifactsNotFound)
+    _ -> do
+      uid <- nextRandom
+      let root = cfg.cfgDataRoot </> "inspect" </> show uid
+          runDir =
+            root
+              </> ".hwfl"
+              </> "runs"
+              </> T.unpack ctx.icHwflRunId
+      bracket
+        (createDirectoryIfMissing True runDir >> pure root)
+        removePathForcibly
+        ( \workspace -> do
+            writeBlobFile store ctx.icMetaBlobId (runDir </> "meta.json")
+            writeBlobFile store ctx.icSnapshotBlobId (runDir </> "snapshot.json")
+            writeBlobFile store ctx.icSpansBlobId (runDir </> "spans.jsonl")
+            action workspace ctx.icHwflRunId
+        )
+
+writeBlobFile :: BlobStore -> Maybe Text -> FilePath -> IO ()
+writeBlobFile _ Nothing _ = pure ()
+writeBlobFile store (Just blobId) path = do
+  bytes <- store.bsGet (BlobId blobId)
+  BS.writeFile path bytes
 
 --------------------------------------------------------------------------------
 -- Statements
@@ -1037,3 +1251,46 @@ insertApproveEventStatement =
         <> ((\(_, _, _, _, _, _, g) -> g) >$< E.param (E.nullable E.text))
     )
     D.noResult
+
+updateArtifactsStatement ::
+  Statement.Statement
+    (UUID, UUID, Maybe Text, Maybe Text, Maybe Text, Maybe Int32)
+    ()
+updateArtifactsStatement =
+  Statement.preparable
+    "UPDATE runs SET \
+    \  meta_blob_id = COALESCE($3, meta_blob_id), \
+    \  snapshot_blob_id = COALESCE($4, snapshot_blob_id), \
+    \  spans_blob_id = COALESCE($5, spans_blob_id), \
+    \  snapshot_seq = COALESCE($6, snapshot_seq), \
+    \  updated_at = now() \
+    \WHERE tenant_id = $1 AND id = $2"
+    ( ((\(a, _, _, _, _, _) -> a) >$< E.param (E.nonNullable E.uuid))
+        <> ((\(_, b, _, _, _, _) -> b) >$< E.param (E.nonNullable E.uuid))
+        <> ((\(_, _, c, _, _, _) -> c) >$< E.param (E.nullable E.text))
+        <> ((\(_, _, _, d, _, _) -> d) >$< E.param (E.nullable E.text))
+        <> ((\(_, _, _, _, e, _) -> e) >$< E.param (E.nullable E.text))
+        <> ((\(_, _, _, _, _, f) -> f) >$< E.param (E.nullable E.int4))
+    )
+    D.noResult
+
+getInspectContextStatement ::
+  Statement.Statement
+    (UUID, UUID)
+    (Maybe (Maybe Text, Maybe Text, Maybe Text, Maybe Text, Maybe Text))
+getInspectContextStatement =
+  Statement.preparable
+    "SELECT hwfl_run_id, sandbox_path, meta_blob_id, snapshot_blob_id, spans_blob_id \
+    \FROM runs \
+    \WHERE tenant_id = $1 AND id = $2 AND deleted_at IS NULL"
+    ( (fst >$< E.param (E.nonNullable E.uuid))
+        <> (snd >$< E.param (E.nonNullable E.uuid))
+    )
+    ( D.rowMaybe $
+        (,,,,)
+          <$> D.column (D.nullable D.text)
+          <*> D.column (D.nullable D.text)
+          <*> D.column (D.nullable D.text)
+          <*> D.column (D.nullable D.text)
+          <*> D.column (D.nullable D.text)
+    )

@@ -162,6 +162,7 @@ CREATE TABLE runs (
   confirm_detail         text NULL,
   outcome_summary        jsonb NULL,
   snapshot_seq           int NULL,
+  meta_blob_id           text NULL,
   snapshot_blob_id       text NULL,
   spans_blob_id          text NULL,
   events_blob_id         text NULL,

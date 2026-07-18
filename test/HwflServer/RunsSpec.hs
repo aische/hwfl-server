@@ -1,7 +1,9 @@
 module HwflServer.RunsSpec (spec) where
 
 import Control.Exception (try)
-import Data.Aeson (object)
+import Data.Aeson (Value (..), object)
+import Data.Aeson.Key qualified as Key
+import Data.Aeson.KeyMap qualified as KM
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -24,6 +26,10 @@ import HwflServer.Runs
     approveRun,
     createAndStartRun,
     getRun,
+    getRunMeta,
+    getRunShow,
+    getRunSnapshot,
+    getRunSpans,
     resumeRun,
   )
 import HwflServer.Workflows
@@ -42,6 +48,14 @@ import HwflServer.Workspaces
 import System.Environment (lookupEnv)
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
+
+jsonTextField :: Text -> Value -> Maybe Text
+jsonTextField name = \case
+  Object o ->
+    case KM.lookup (Key.fromText name) o of
+      Just (String t) -> Just t
+      _ -> Nothing
+  _ -> Nothing
 
 spec :: Spec
 spec = describe "sync runs + approve (Postgres)" $ do
@@ -150,6 +164,90 @@ spec = describe "sync runs + approve (Postgres)" $ do
           case resumed of
             Left (Conflict "awaiting_confirm" _) -> pure ()
             other -> expectationFailure ("expected conflict, got: " <> show other)
+
+  it "cold-inspects meta, spans, redacted snapshot, and show after completion" $
+    withDb $ \cfg db store tenantId -> do
+      (wid, rid, wsid) <- setupWorkflow cfg db store tenantId "run-pure" "inspect-demo"
+      start <-
+        createAndStartRun
+          cfg
+          db
+          store
+          tenantId
+          CreateRunRequest
+            { crrWorkflowId = wid,
+              crrWorkflowRevisionId = Just rid,
+              crrWorkspaceId = wsid,
+              crrWorkspaceTipId = Nothing,
+              crrInputs = object [],
+              crrMode = "run",
+              crrProvider = "mock",
+              crrSkipCheck = False,
+              crrCost = False,
+              crrAsync = False,
+              crrClientRequestId = Nothing
+            }
+      case start of
+        Left err -> expectationFailure ("start: " <> show err)
+        Right run -> do
+          rrStatus run `shouldBe` "completed"
+          rrSandboxPath run `shouldBe` Nothing
+          meta <- getRunMeta cfg db store tenantId (rrId run)
+          case meta of
+            Left err -> expectationFailure ("meta: " <> show err)
+            Right v -> do
+              jsonTextField "status" v `shouldBe` Just "completed"
+              jsonTextField "run_id" v `shouldSatisfy` (/= Nothing)
+          spans <- getRunSpans cfg db store tenantId (rrId run) Nothing Nothing Nothing
+          case spans of
+            Left err -> expectationFailure ("spans: " <> show err)
+            Right (Array _) -> pure ()
+            Right other -> expectationFailure ("spans not array: " <> show other)
+          snap <- getRunSnapshot cfg db store tenantId (rrId run)
+          case snap of
+            Left err -> expectationFailure ("snapshot: " <> show err)
+            Right v -> do
+              jsonTextField "run_id" v `shouldSatisfy` (/= Nothing)
+              jsonTextField "status" v `shouldBe` Just "completed"
+          shown <- getRunShow cfg db store tenantId (rrId run) (Just "summary") Nothing
+          case shown of
+            Left err -> expectationFailure ("show: " <> show err)
+            Right text -> do
+              T.isInfixOf "status: completed" text `shouldBe` True
+              T.isInfixOf "run:" text `shouldBe` True
+
+  it "warm-inspects while awaiting confirm" $
+    withDb $ \cfg db store tenantId -> do
+      (wid, rid, wsid) <- setupWorkflow cfg db store tenantId "run-confirm" "inspect-warm"
+      start <-
+        createAndStartRun
+          cfg
+          db
+          store
+          tenantId
+          CreateRunRequest
+            { crrWorkflowId = wid,
+              crrWorkflowRevisionId = Just rid,
+              crrWorkspaceId = wsid,
+              crrWorkspaceTipId = Nothing,
+              crrInputs = object [],
+              crrMode = "run",
+              crrProvider = "mock",
+              crrSkipCheck = False,
+              crrCost = False,
+              crrAsync = False,
+              crrClientRequestId = Nothing
+            }
+      case start of
+        Left err -> expectationFailure ("start: " <> show err)
+        Right paused -> do
+          rrStatus paused `shouldBe` "awaiting_confirm"
+          rrSandboxPath paused `shouldSatisfy` (/= Nothing)
+          meta <- getRunMeta cfg db store tenantId (rrId paused)
+          case meta of
+            Left err -> expectationFailure ("warm meta: " <> show err)
+            Right v ->
+              jsonTextField "run_id" v `shouldSatisfy` (/= Nothing)
 
 withDb :: (Config -> Db -> BlobStore -> TenantId -> IO ()) -> IO ()
 withDb action = do

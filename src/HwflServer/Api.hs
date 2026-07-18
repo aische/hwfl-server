@@ -10,6 +10,7 @@ where
 
 import Control.Monad.IO.Class (liftIO)
 import Data.Aeson (FromJSON (..), ToJSON (..), encode, object, withObject, (.:), (.=))
+import Data.Aeson qualified as Aeson
 import Data.ByteString (ByteString)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
@@ -181,6 +182,17 @@ type RunsApi =
              :> ( Get '[JSON] RunResponse
                     :<|> "resume" :> Post '[JSON] RunResponse
                     :<|> "approve" :> ReqBody '[JSON] ApproveRequest :> Post '[JSON] RunResponse
+                    :<|> "meta" :> Get '[JSON] Aeson.Value
+                    :<|> "spans"
+                      :> QueryParam "name_prefix" Text
+                      :> QueryParam "kind" Text
+                      :> QueryParam "limit" Int
+                      :> Get '[JSON] Aeson.Value
+                    :<|> "snapshot" :> Get '[JSON] Aeson.Value
+                    :<|> "show"
+                      :> QueryParam "mode" Text
+                      :> QueryParam "filter" Text
+                      :> Get '[PlainText] Text
                 )
        )
 
@@ -491,6 +503,10 @@ runsServer env authHeader =
       getRunH
         :<|> resumeH
         :<|> approveH
+        :<|> metaH
+        :<|> spansH
+        :<|> snapshotH
+        :<|> showH
       where
         getRunH = do
           requireAuth env authHeader
@@ -529,6 +545,67 @@ runsServer env authHeader =
             Left err -> throwRunError err
             Right r -> respondRun r
 
+        metaH = do
+          requireAuth env authHeader
+          result <-
+            liftIO $
+              Runs.getRunMeta
+                env.envConfig
+                env.envDb
+                env.envBlobStore
+                env.envTenantId
+                runId
+          case result of
+            Left err -> throwRunError err
+            Right v -> pure v
+
+        spansH namePrefix kind limit = do
+          requireAuth env authHeader
+          result <-
+            liftIO $
+              Runs.getRunSpans
+                env.envConfig
+                env.envDb
+                env.envBlobStore
+                env.envTenantId
+                runId
+                namePrefix
+                kind
+                limit
+          case result of
+            Left err -> throwRunError err
+            Right v -> pure v
+
+        snapshotH = do
+          requireAuth env authHeader
+          result <-
+            liftIO $
+              Runs.getRunSnapshot
+                env.envConfig
+                env.envDb
+                env.envBlobStore
+                env.envTenantId
+                runId
+          case result of
+            Left err -> throwRunError err
+            Right v -> pure v
+
+        showH mode filt = do
+          requireAuth env authHeader
+          result <-
+            liftIO $
+              Runs.getRunShow
+                env.envConfig
+                env.envDb
+                env.envBlobStore
+                env.envTenantId
+                runId
+                mode
+                filt
+          case result of
+            Left err -> throwRunError err
+            Right text -> pure text
+
 type RunsApi'sTail =
   ReqBody '[JSON] CreateRunRequest :> Post '[JSON] RunResponse
     :<|> Get '[JSON] [RunResponse]
@@ -536,6 +613,17 @@ type RunsApi'sTail =
       :> ( Get '[JSON] RunResponse
              :<|> "resume" :> Post '[JSON] RunResponse
              :<|> "approve" :> ReqBody '[JSON] ApproveRequest :> Post '[JSON] RunResponse
+             :<|> "meta" :> Get '[JSON] Aeson.Value
+             :<|> "spans"
+               :> QueryParam "name_prefix" Text
+               :> QueryParam "kind" Text
+               :> QueryParam "limit" Int
+               :> Get '[JSON] Aeson.Value
+             :<|> "snapshot" :> Get '[JSON] Aeson.Value
+             :<|> "show"
+               :> QueryParam "mode" Text
+               :> QueryParam "filter" Text
+               :> Get '[PlainText] Text
          )
 
 respondRun :: RunResponse -> Handler RunResponse
@@ -652,6 +740,8 @@ throwRunError = \case
     throwJsonError err404 "not_found" "workspace not found"
   Runs.TipNotFound ->
     throwJsonError err404 "not_found" "workspace tip not found"
+  Runs.ArtifactsNotFound ->
+    throwJsonError err404 "not_found" "run artifacts not found"
   Runs.ValidationError code message ->
     throwJsonError err400 code message
   Runs.Conflict code message ->

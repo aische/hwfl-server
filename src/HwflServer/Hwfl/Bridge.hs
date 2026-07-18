@@ -14,6 +14,11 @@ module HwflServer.Hwfl.Bridge
     outcomeSummary,
     outcomeHwflRunId,
     outcomeError,
+    showDriver,
+    readMetaJson,
+    readSpansJson,
+    readRedactedSnapshotJson,
+    parseShowMode,
   )
 where
 
@@ -22,6 +27,7 @@ import Data.Aeson qualified as Aeson
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KM
 import Data.Map.Strict qualified as Map
+import Data.Maybe (catMaybes)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -31,23 +37,36 @@ import Hwfl.Driver
   ( DriverCheckOk (..),
     DriverError (..),
     DriverRunRequest (..),
+    RunMeta (..),
     RunOutcome (..),
+    ShowMode (..),
+    ShowOptions (..),
+    SpanFilter (..),
+    SpanRecord (..),
     defaultDriverRunRequest,
     driverApprove,
     driverCheck,
+    driverReadMeta,
+    driverReadSnapshot,
+    driverReadSpans,
     driverResume,
     driverRun,
+    driverShow,
     noopObserver,
     renderDriverError,
+    runRef,
     storeRunId,
   )
 import Hwfl.Eval.Value (Value)
 import Hwfl.Json.Encode (jsonToValue, valueToAeson)
 import Hwfl.Llm.Mock (mockProvider)
 import Hwfl.Llm.Provider (LlmProvider)
+import Hwfl.Obs.Redact (redactJson)
+import Hwfl.Obs.Span (spanKindText, spanStatusText)
 import Hwfl.Runtime.Error (renderRuntimeError)
 import Hwfl.Runtime.Eval (StepMode (..))
 import Hwfl.Runtime.Machine (ConfirmRequest (..), MachineStatus (..), PauseReason (..))
+import Hwfl.Runtime.Snapshot (snapshotToJson)
 import Hwfl.SkillCatalog (SkillCatalog (..))
 
 data CheckSummary = CheckSummary
@@ -208,3 +227,64 @@ machineStatusText = \case
   MsPaused PauseCrashRecovery -> "paused"
   MsPaused (PauseAwaitingConfirm _) -> "awaiting_confirm"
   MsDraining -> "running"
+
+parseShowMode :: Maybe Text -> Either Text ShowMode
+parseShowMode = \case
+  Nothing -> Right ShowSummary
+  Just "summary" -> Right ShowSummary
+  Just "tree" -> Right ShowTree
+  Just "spans" -> Right ShowSpans
+  Just "snapshot" -> Right ShowSnapshot
+  Just other ->
+    Left ("mode must be summary, tree, spans, or snapshot; got: " <> other)
+
+showDriver :: FilePath -> Text -> ShowMode -> Maybe Text -> IO (Either Text Text)
+showDriver workspace hwflRunId mode mFilter =
+  driverShow
+    ShowOptions
+      { soWorkspace = workspace,
+        soRunId = hwflRunId,
+        soMode = mode,
+        soFilter = mFilter
+      }
+
+readMetaJson :: FilePath -> Text -> IO (Maybe Aeson.Value)
+readMetaJson workspace hwflRunId = do
+  mMeta <- driverReadMeta (runRef workspace hwflRunId)
+  pure (fmap runMetaToJson mMeta)
+
+readSpansJson :: FilePath -> Text -> SpanFilter -> IO Aeson.Value
+readSpansJson workspace hwflRunId filt = do
+  records <- driverReadSpans (runRef workspace hwflRunId) filt
+  pure (toJSON (map spanRecordToJson records))
+
+readRedactedSnapshotJson :: FilePath -> Text -> IO (Maybe Aeson.Value)
+readRedactedSnapshotJson workspace hwflRunId = do
+  mSnap <- driverReadSnapshot (runRef workspace hwflRunId)
+  pure $ fmap (redactJson . snapshotToJson) mSnap
+
+runMetaToJson :: RunMeta -> Aeson.Value
+runMetaToJson m =
+  object
+    [ "run_id" .= m.rmRunId,
+      "project_hash" .= m.rmProjectHash,
+      "entry" .= m.rmEntry,
+      "started_at" .= m.rmStartedAt,
+      "status" .= m.rmStatus
+    ]
+
+spanRecordToJson :: SpanRecord -> Aeson.Value
+spanRecordToJson r =
+  object $
+    catMaybes
+      [ Just ("op" .= r.srOp),
+        Just ("id" .= r.srId),
+        fmap ("parent_id" .=) r.srParentId,
+        fmap ("name" .=) r.srName,
+        fmap (("kind" .=) . spanKindText) r.srKind,
+        fmap ("t_start" .=) r.srTStart,
+        fmap ("t_end" .=) r.srTEnd,
+        fmap (("status" .=) . spanStatusText) r.srStatus,
+        Just ("attrs" .= r.srAttrs),
+        fmap ("snapshot_seq" .=) r.srSnapshotSeq
+      ]
