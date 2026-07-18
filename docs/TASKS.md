@@ -4,10 +4,13 @@ Active work only. Archive completed sections to `log/archive/` periodically.
 
 ## Now
 
-- [ ] Phase 3: Users / API keys, caps, GC
+- [ ] `GET /workspaces` — list workspaces (unblocks workspace list UI)
+- [ ] `POST /runs/:id/step` — wire `driverStep` (unblocks Step on paused runs)
+- [ ] Tip browse APIs — list (and optionally read) files inside a tip
 
 ## Next
 
+- [ ] Phase 3: Users / API keys, caps, GC
 - [ ] Phase 4: In-product revision editing; lab experiment routes
 - [ ] Optional: S3 BlobStore; WebSocket; promote subject → Workflow
 

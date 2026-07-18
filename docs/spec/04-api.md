@@ -56,14 +56,17 @@ Failure: `{ "ok": false, "error": { "code": "check_failed", "message": "…", "d
 | Method | Path | Notes | Phase |
 | ------ | ---- | ----- | ----- |
 | POST | `/workspaces` | `{ name? }` empty tip | 1 |
+| GET | `/workspaces` | list | 1 |
 | GET | `/workspaces/:workspace_id` | metadata + current tip | 1 |
 | POST | `/workspaces/:workspace_id/tips` | upload archive → new tip | 1 |
 | GET | `/workspaces/:workspace_id/tips/:tip_id` | metadata | 1 |
+| GET | `/workspaces/:workspace_id/tips/:tip_id/files` | list / browse paths in tip | 1 |
+| GET | `/workspaces/:workspace_id/tips/:tip_id/files/*path` | read file contents (optional) | 1 |
 | GET | `/workspaces/:workspace_id/download` | current tip archive | 1–2 |
 | DELETE | `/workspaces/:workspace_id` | soft-delete | 1 |
 
-File browse inside a tip can follow; workflow `fs.*` still runs only
-inside the sandbox during execution.
+Workflow `fs.*` still runs only inside the sandbox during execution;
+tip browse is control-plane read of stored archives, not live sandbox FS.
 
 ---
 

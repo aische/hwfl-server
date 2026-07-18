@@ -4,8 +4,8 @@ Last updated: 2026-07-18
 
 ## Current focus
 
-Phase 2 complete (Observer → SSE, job queue, idle sandbox TTL).
-Next: Phase 3 (Users / API keys, caps, GC).
+Phase 2 complete. Next: UI-blocking API gaps — list workspaces,
+wire `POST /runs/:id/step`, tip file browse — then Phase 3.
 
 ## North star
 
@@ -29,8 +29,11 @@ None.
 
 ## Next up
 
-1. Phase 3: Users / API keys, caps, GC
-2. Phase 4: In-product revision editing; lab experiment routes
+1. `GET /workspaces` (list)
+2. Wire `POST /runs/:id/step`
+3. Tip browse APIs (list / optional read inside tip)
+4. Phase 3: Users / API keys, caps, GC
+5. Phase 4: In-product revision editing; lab experiment routes
 
 ## Deferred
 
