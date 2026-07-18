@@ -29,6 +29,7 @@ interpreter.
 | Blobs | **Local FS BlobStore** behind an interface (`DATA_ROOT/blobs/`); Postgres holds metadata + content hashes |
 | Live transport | **SSE first**; WebSocket later if needed |
 | Workflow editing | **Upload / import revision + read APIs** first; in-product tree editor later |
+| Schema evolution (early) | **No versioned migrations** — one `sql/schema.sql`; wipe DB volume and re-apply on change |
 
 ---
 
@@ -51,8 +52,9 @@ interpreter.
 - Cabal package depending on local `../hwfl`
 - Config (`DATA_ROOT`, DB URL, bind, auth token)
 - Health / ready endpoints
-- Postgres migration: tenants, users stub optional, workflows, revisions,
-  workspaces, runs, approve_events (minimal columns)
+- Postgres: apply `sql/schema.sql` (tenants, workflows, revisions,
+  workspaces, tips, runs, approve_events; seed default tenant). Wipe volume
+  and re-apply when the schema changes — no migration runner yet.
 - BlobStore local backend
 - Bridge: materialize a fixture revision → `driverCheck`
 
@@ -162,7 +164,7 @@ hwfl-server/
     Db.hs Jobs.hs Sandbox.hs BlobStore.hs
     Hwfl/Bridge.hs Hwfl/ObserverBus.hs
     Llm.hs
-  sql/migrations/
+  sql/schema.sql         # full schema; wipe DB + re-apply in early dev
   test/
   docs/
 ```

@@ -173,6 +173,7 @@ See [spec/00-overview.md](spec/00-overview.md) §2 and [log/2026-07.md](log/2026
 | Blob storage MVP | Local FS BlobStore behind an interface (not PG large objects) |
 | Live transport | SSE first |
 | Workflow editing MVP | Upload/import revision + read; editor later |
+| Schema evolution (early) | One `sql/schema.sql`; wipe DB volume and re-apply (no migrations yet) |
 
 ---
 

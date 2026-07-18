@@ -60,8 +60,9 @@ Clients never supply absolute paths. All roots resolve under `DATA_ROOT`.
 
 ## 3. DDL — Phase 0 / 1
 
-Illustrative; adjust in migrations carefully. Status strings must stay
-aligned with [01-domain.md](01-domain.md).
+Illustrative full schema for early development. Status strings must stay
+aligned with [01-domain.md](01-domain.md). Edit `sql/schema.sql` in place;
+see §8 for wipe-and-reapply.
 
 ```sql
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
@@ -298,12 +299,17 @@ except via explicit TTL policy that checkpoints first.
 
 ---
 
-## 8. Migration plan
+## 8. Schema evolution (early development)
 
-| Migration | Contents |
-| --------- | -------- |
-| `001_init.sql` | tenants, workflows, revisions, workspaces, tips, runs, approve_events |
-| `002_jobs.sql` | jobs + claim indexes |
-| `003_auth.sql` | users, api_keys |
+**No versioned migrations yet.** Maintain a single `sql/schema.sql` that is
+the full current schema (sections §3–§5 above grow into that file as
+phases land). Seed `tenants` (`slug = default`) in the same file.
 
-Seed `tenants` (`slug = default`) for Phase A.
+When the schema changes:
+
+1. `docker compose down -v` (drops the Postgres volume)
+2. `docker compose up -d`
+3. Re-apply `sql/schema.sql` (app startup helper or `psql -f`)
+
+Local data loss is expected and acceptable in this phase. Introduce a
+migration runner only when shared/staging data must survive schema edits.

@@ -6,7 +6,7 @@ Active work only. Archive completed sections to `log/archive/` periodically.
 
 - [ ] Phase 0: Cabal project + path dependency on `../hwfl`
 - [ ] Phase 0: Config, `DATA_ROOT`, health/ready endpoints
-- [ ] Phase 0: Postgres migration `001_init` + seed default tenant
+- [ ] Phase 0: `sql/schema.sql` + seed default tenant (wipe DB to evolve)
 - [ ] Phase 0: Local BlobStore backend
 - [ ] Phase 0: Sandbox materialize fixture → `driverCheck` over HTTP
 

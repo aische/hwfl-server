@@ -147,7 +147,8 @@ expose cleartext snapshots or provider keys over HTTP.
 
 - GHC2021, Cabal; `hwfl` via local path (`../hwfl`) until published
 - Servant + Warp; SSE for live events
-- postgresql-simple or hasql; SQL migrations
+- postgresql-simple or hasql; early dev: single `sql/schema.sql` + wipe/re-apply
+  (versioned migrations later if needed)
 - BlobStore: local filesystem under `DATA_ROOT/blobs/` behind an interface
   (S3-compatible later)
 - STM / broadcast for Observer → SSE fan-out
