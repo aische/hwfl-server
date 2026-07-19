@@ -17,6 +17,9 @@ Active work only. Archive completed sections to `log/archive/` periodically.
 
 ## Done
 
+- [x] Separate test Postgres DB (2026-07-19) —
+  `hwfl_server_test` + `HwflServer.TestDb`; details in
+  [log/archive/tasks-2026-07.md](log/archive/tasks-2026-07.md)
 - [x] Revision file browse (2026-07-19) — `GET …/revisions/:id/files` +
   `…/files/*path`; details in
   [log/archive/tasks-2026-07.md](log/archive/tasks-2026-07.md)

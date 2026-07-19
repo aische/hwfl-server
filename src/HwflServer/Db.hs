@@ -6,6 +6,7 @@ module HwflServer.Db
     closeDb,
     runSession,
     ensureSchema,
+    truncateAppTables,
     defaultTenantId,
     pingDb,
   )
@@ -69,6 +70,15 @@ ensureSchema db schemaPath = do
     else do
       sql <- TE.decodeUtf8 <$> BS.readFile schemaPath
       runSession db (Session.script sql)
+
+-- | Wipe tenant-owned tables for hermetic tests. Keeps @tenants@.
+truncateAppTables :: Db -> IO ()
+truncateAppTables db =
+  runSession db $
+    Session.script
+      "TRUNCATE approve_events, jobs, runs, \
+      \  workspace_tips, workspaces, workflow_revisions, workflows \
+      \RESTART IDENTITY CASCADE"
 
 pingDb :: Db -> IO Bool
 pingDb db = do

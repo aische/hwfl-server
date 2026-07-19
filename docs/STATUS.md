@@ -14,15 +14,10 @@ sandboxes for execution, HTTP + SSE over `Hwfl.Driver`. See [idea.md](idea.md).
 
 ## Done recently
 
+- Separate Postgres DB for tests (`hwfl_server_test`); truncate per
+  `withTestDb` so `cabal test` cannot pollute server data
 - Revision file browse: `GET …/revisions/:id/files` + `…/files/*path`
-  (mirror of tip browse; includes `entry_path` in list response)
-- Tip-before-teardown: terminal runs pack workspace → tip (+ exclude
-  `.hwfl/`), set `result_workspace_tip_id` / `current_tip_id`, then tear
-  down; keep sandbox if pack/DB fails
-- Global `HWFL_SERVER_MODEL_CATALOG` with revision-local override
-- UI gaps: workspaces list, tip browse, `POST /runs/:id/step`
-- Phase 2: ObserverBus + SSE; async runs; idle sandbox TTL
-- Phase 1: Cold inspect; sync runs; tips; workflow CRUD + check
+- Tip-before-teardown; global model catalog; UI gaps; Phase 1–2
 
 ## Blockers
 

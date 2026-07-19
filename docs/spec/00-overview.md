@@ -142,7 +142,8 @@ Reuse hwfl `examples/` as fixtures (path dependency / copied trees).
 | Key | Purpose |
 | --- | ------- |
 | `HWFL_SERVER_DATA_ROOT` | Absolute root for blobs + sandbox temp |
-| `HWFL_SERVER_DATABASE_URL` | Postgres |
+| `HWFL_SERVER_DATABASE_URL` | Postgres (server / product data) |
+| `HWFL_SERVER_TEST_DATABASE_URL` | Integration tests (default `…/hwfl_server_test`) |
 | `HWFL_SERVER_BIND` | e.g. `0.0.0.0:8080` |
 | `HWFL_SERVER_AUTH_TOKEN` | Phase A bearer |
 | `HWFL_SERVER_LLM_PROVIDER` | `mock` \| `simple` \| … |

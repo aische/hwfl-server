@@ -91,6 +91,7 @@ test-suite hwfl-server-test
         HwflServer.BlobStoreSpec
         HwflServer.BridgeSpec
         HwflServer.RunsSpec
+        HwflServer.TestDb
         HwflServer.WorkflowsSpec
         HwflServer.WorkspacesSpec
     build-depends:

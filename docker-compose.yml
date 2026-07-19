@@ -10,6 +10,8 @@ services:
             - "5433:5432"
         volumes:
             - hwfl_server_pg:/var/lib/postgresql/data
+            # Creates hwfl_server_test on first volume init only.
+            - ./docker/init:/docker-entrypoint-initdb.d:ro
 
 volumes:
     hwfl_server_pg:

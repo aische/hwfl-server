@@ -11,12 +11,23 @@ docker compose up -d
 # first time / after schema change: wipe volume then re-apply
 # docker compose down -v && docker compose up -d
 # cabal run will apply sql/schema.sql if tenants is missing
+#
+# Integration tests use database hwfl_server_test (created on first
+# volume init via docker/init). For an existing volume:
+#   psql postgres://hwfl:hwfl@localhost:5433/postgres \
+#     -c 'CREATE DATABASE hwfl_server_test OWNER hwfl;'
 
 cp .env.example .env   # or edit .env (gitignored)
 # For provider=simple: put API keys in .env and ensure model-catalog.json
 # exists at HWFL_SERVER_MODEL_CATALOG (default: ./model-catalog.json), or
 # include model-catalog.json in the uploaded workflow revision.
 cabal run hwfl-server
+```
+
+Tests (separate DB; does not touch `hwfl_server`):
+
+```bash
+cabal test hwfl-server-test
 ```
 
 Smoke:

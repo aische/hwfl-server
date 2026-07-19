@@ -1,11 +1,9 @@
 module HwflServer.RunsSpec (spec) where
 
 import Control.Concurrent.STM (TChan, atomically, tryReadTChan)
-import Control.Exception (try)
 import Data.Aeson (Value (..), object)
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KM
-import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.UUID (UUID)
@@ -14,10 +12,6 @@ import HwflServer.Config (Config (..))
 import HwflServer.Db
   ( Db,
     TenantId (..),
-    closeDb,
-    connectDb,
-    defaultTenantId,
-    ensureSchema,
   )
 import HwflServer.Hwfl.ObserverBus
   ( LiveEvent (..),
@@ -66,8 +60,8 @@ import HwflServer.Workspaces
     readTipFile,
   )
 import HwflServer.Sandbox (ArchiveEntry (..), listArchiveEntries, packDirectory)
+import HwflServer.TestDb (withTestDb)
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist)
-import System.Environment (lookupEnv)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
@@ -594,39 +588,27 @@ spec = describe "runs (Postgres)" $ do
 withDb ::
   (Config -> Db -> BlobStore -> ObserverBus -> TenantId -> IO ()) ->
   IO ()
-withDb action = do
-  mUrl <- lookupEnv "HWFL_SERVER_DATABASE_URL"
-  let url =
-        T.pack $
-          fromMaybe
-            "postgres://hwfl:hwfl@localhost:5433/hwfl_server"
-            mUrl
-  connected <- try @IOError (connectDb url)
-  case connected of
-    Left _ -> pendingWith "Postgres not reachable; start docker compose"
-    Right db -> do
-      ensureSchema db "sql/schema.sql"
-      tenantId <- defaultTenantId db
-      withSystemTempDirectory "hwfl-runs" $ \dir -> do
-        store <- newFsBlobStore (dir <> "/blobs")
-        bus <- newObserverBus
-        let cfg =
-              Config
-                { cfgDataRoot = dir,
-                  cfgDatabaseUrl = url,
-                  cfgBindHost = "127.0.0.1",
-                  cfgBindPort = 0,
-                  cfgAuthToken = "test",
-                  cfgFixturesDir = "fixtures",
-                  cfgSchemaPath = "sql/schema.sql",
-                  cfgLocalImportRoots = ["fixtures"],
-                  cfgSandboxIdleTtlSec = 300,
-                  cfgSseHeartbeatSec = 15,
-                  cfgWorkerId = "test-worker",
-                  cfgModelCatalog = "model-catalog.json"
-                }
-        action cfg db store bus tenantId
-      closeDb db
+withDb action =
+  withTestDb $ \url db tenantId ->
+    withSystemTempDirectory "hwfl-runs" $ \dir -> do
+      store <- newFsBlobStore (dir <> "/blobs")
+      bus <- newObserverBus
+      let cfg =
+            Config
+              { cfgDataRoot = dir,
+                cfgDatabaseUrl = url,
+                cfgBindHost = "127.0.0.1",
+                cfgBindPort = 0,
+                cfgAuthToken = "test",
+                cfgFixturesDir = "fixtures",
+                cfgSchemaPath = "sql/schema.sql",
+                cfgLocalImportRoots = ["fixtures"],
+                cfgSandboxIdleTtlSec = 300,
+                cfgSseHeartbeatSec = 15,
+                cfgWorkerId = "test-worker",
+                cfgModelCatalog = "model-catalog.json"
+              }
+      action cfg db store bus tenantId
 
 setupWorkflow ::
   Config ->
