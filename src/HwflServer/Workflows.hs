@@ -9,6 +9,8 @@ module HwflServer.Workflows
     WorkflowSummary (..),
     WorkflowDetail (..),
     RevisionResponse (..),
+    RevisionFileEntry (..),
+    RevisionFilesResponse (..),
     SoftDeleteResponse (..),
     WorkflowError (..),
     createWorkflow,
@@ -21,6 +23,8 @@ module HwflServer.Workflows
     getRevision,
     checkRevision,
     materializeRevision,
+    listRevisionFiles,
+    readRevisionFile,
   )
 where
 
@@ -46,12 +50,18 @@ import HwflServer.Hwfl.Bridge
     CheckResult (..),
     checkProjectPath,
   )
-import HwflServer.Sandbox (extractArchive, packDirectory)
+import HwflServer.Sandbox
+  ( ArchiveEntry (..),
+    extractArchive,
+    listArchiveEntries,
+    packDirectory,
+    readArchiveFile,
+  )
 import System.Directory
   ( doesDirectoryExist,
     makeAbsolute,
   )
-import System.FilePath (normalise, (</>))
+import System.FilePath (joinPath, normalise, (</>))
 
 newtype WorkflowId = WorkflowId {unWorkflowId :: UUID}
   deriving stock (Eq, Show)
@@ -203,9 +213,40 @@ instance ToJSON WorkflowDetail where
         "latest_revision" .= w.wdLatestRevision
       ]
 
+data RevisionFileEntry = RevisionFileEntry
+  { rfePath :: Text,
+    rfeKind :: Text,
+    rfeSize :: Maybe Integer
+  }
+  deriving stock (Eq, Show)
+
+instance ToJSON RevisionFileEntry where
+  toJSON e =
+    object $
+      [ "path" .= e.rfePath,
+        "kind" .= e.rfeKind
+      ]
+        ++ maybe [] (\s -> ["size" .= s]) e.rfeSize
+
+data RevisionFilesResponse = RevisionFilesResponse
+  { rfrRevisionId :: UUID,
+    rfrEntryPath :: Maybe Text,
+    rfrFiles :: [RevisionFileEntry]
+  }
+  deriving stock (Eq, Show)
+
+instance ToJSON RevisionFilesResponse where
+  toJSON r =
+    object
+      [ "revision_id" .= show r.rfrRevisionId,
+        "entry_path" .= r.rfrEntryPath,
+        "files" .= r.rfrFiles
+      ]
+
 data WorkflowError
   = WorkflowNotFound
   | RevisionNotFound
+  | RevisionFileNotFound
   | ValidationError Text Text
   deriving stock (Eq, Show)
 
@@ -457,6 +498,83 @@ checkRevision cfg db store tenant workflowId revisionId = do
                 (unTenantId tenant, revisionId, "failed" :: Text, Just errJson)
                 updateCheckStatement
           pure (Right result)
+
+listRevisionFiles ::
+  Db ->
+  BlobStore ->
+  TenantId ->
+  UUID ->
+  UUID ->
+  IO (Either WorkflowError RevisionFilesResponse)
+listRevisionFiles db store tenant workflowId revisionId = do
+  result <- loadRevisionBlob db store tenant workflowId revisionId
+  pure $ case result of
+    Left err -> Left err
+    Right (rev, archive) -> case listArchiveEntries archive of
+      Left msg -> Left (ValidationError "invalid_archive" msg)
+      Right entries ->
+        Right
+          RevisionFilesResponse
+            { rfrRevisionId = revisionId,
+              rfrEntryPath = rev.rrEntryPath,
+              rfrFiles = map toRevisionFileEntry (reverse entries)
+            }
+
+readRevisionFile ::
+  Db ->
+  BlobStore ->
+  TenantId ->
+  UUID ->
+  UUID ->
+  [Text] ->
+  IO (Either WorkflowError ByteString)
+readRevisionFile db store tenant workflowId revisionId pathSegments = do
+  let relPath = joinPath (map T.unpack pathSegments)
+  if null pathSegments
+    then pure (Left (ValidationError "invalid_path" "file path is required"))
+    else do
+      result <- loadRevisionBlob db store tenant workflowId revisionId
+      case result of
+        Left err -> pure (Left err)
+        Right (_rev, archive) -> case readArchiveFile archive relPath of
+          Left "file not found in tip archive" -> pure (Left RevisionFileNotFound)
+          Left "path is a directory" ->
+            pure (Left (ValidationError "is_directory" "path is a directory"))
+          Left "invalid path" ->
+            pure (Left (ValidationError "invalid_path" "invalid path"))
+          Left msg -> pure (Left (ValidationError "invalid_archive" msg))
+          Right bytes -> pure (Right bytes)
+
+loadRevisionBlob ::
+  Db ->
+  BlobStore ->
+  TenantId ->
+  UUID ->
+  UUID ->
+  IO (Either WorkflowError (RevisionRow, ByteString))
+loadRevisionBlob db store tenant workflowId revisionId = do
+  owned <- workflowOwned db tenant workflowId
+  if not owned
+    then pure (Left WorkflowNotFound)
+    else do
+      mRow <-
+        runSession db $
+          Session.statement
+            (unTenantId tenant, workflowId, revisionId)
+            getRevisionStatement
+      case mRow of
+        Nothing -> pure (Left RevisionNotFound)
+        Just rev -> do
+          archive <- store.bsGet (BlobId rev.rrBlobId)
+          pure (Right (rev, archive))
+
+toRevisionFileEntry :: ArchiveEntry -> RevisionFileEntry
+toRevisionFileEntry e =
+  RevisionFileEntry
+    { rfePath = T.pack e.aePath,
+      rfeKind = e.aeKind,
+      rfeSize = e.aeSize
+    }
 
 workflowOwned :: Db -> TenantId -> UUID -> IO Bool
 workflowOwned db tenant workflowId =

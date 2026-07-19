@@ -32,10 +32,14 @@ in handlers as they land.
 | GET | `/workflows/:workflow_id/revisions` | list | 1 |
 | GET | `/workflows/:workflow_id/revisions/:revision_id` | metadata + check cache | 1 |
 | POST | `/workflows/:workflow_id/revisions/:revision_id/check` | → `driverCheck` | 0–1 |
-| GET | `/workflows/:workflow_id/revisions/:revision_id/files` | browse/read within archive (optional early) | 3 |
+| GET | `/workflows/:workflow_id/revisions/:revision_id/files` | list paths in revision archive | 1 |
+| GET | `/workflows/:workflow_id/revisions/:revision_id/files/*path` | read file contents (path traversal rejected) | 1 |
 
 In-product module tree **edit** APIs are Phase 4; until then, new content
-arrives only as new revisions (upload/fixture).
+arrives only as new revisions (upload/fixture). Revision file browse is
+control-plane read of stored archives (same model as workspace tip browse),
+not live sandbox FS. List responses include optional `entry_path` for UI
+context.
 
 ### Check response (suggested)
 

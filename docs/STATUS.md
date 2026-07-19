@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-07-18
+Last updated: 2026-07-19
 
 ## Current focus
 
@@ -14,6 +14,8 @@ sandboxes for execution, HTTP + SSE over `Hwfl.Driver`. See [idea.md](idea.md).
 
 ## Done recently
 
+- Revision file browse: `GET …/revisions/:id/files` + `…/files/*path`
+  (mirror of tip browse; includes `entry_path` in list response)
 - Tip-before-teardown: terminal runs pack workspace → tip (+ exclude
   `.hwfl/`), set `result_workspace_tip_id` / `current_tip_id`, then tear
   down; keep sandbox if pack/DB fails

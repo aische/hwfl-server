@@ -39,6 +39,7 @@ import HwflServer.Sandbox (materializeFixture)
 import HwflServer.Workflows
   ( CreateRevisionRequest (..),
     CreateWorkflowRequest,
+    RevisionFilesResponse,
     SoftDeleteResponse,
     WorkflowDetail,
     WorkflowError (..),
@@ -50,8 +51,10 @@ import HwflServer.Workflows
     createWorkflow,
     getRevision,
     getWorkflow,
+    listRevisionFiles,
     listRevisions,
     listWorkflows,
+    readRevisionFile,
     softDeleteWorkflow,
   )
 import HwflServer.Workspaces
@@ -152,10 +155,14 @@ type WorkflowsApi =
                       :> ( ReqBody '[JSON] CreateRevisionRequest :> Post '[JSON] RevisionResponse
                              :<|> ReqBody '[OctetStream] ByteString :> Post '[JSON] RevisionResponse
                              :<|> Get '[JSON] [RevisionResponse]
-                             :<|> Capture "revision_id" UUID :> Get '[JSON] RevisionResponse
                              :<|> Capture "revision_id" UUID
-                               :> "check"
-                               :> Post '[JSON] CheckResult
+                               :> ( Get '[JSON] RevisionResponse
+                                      :<|> "check" :> Post '[JSON] CheckResult
+                                      :<|> "files"
+                                        :> ( Get '[JSON] RevisionFilesResponse
+                                               :<|> CaptureAll "path" Text :> Get '[OctetStream] ByteString
+                                           )
+                                  )
                          )
                 )
        )
@@ -308,8 +315,7 @@ workflowsServer env authHeader =
           createRevJsonH
             :<|> createRevUploadH
             :<|> listRevsH
-            :<|> getRevH
-            :<|> checkRevH
+            :<|> revisionById
           where
             createRevJsonH req = do
               requireAuth env authHeader
@@ -348,29 +354,67 @@ workflowsServer env authHeader =
                 Left err -> throwWorkflowError err
                 Right rs -> pure rs
 
-            getRevH revisionId = do
-              requireAuth env authHeader
-              result <-
-                liftIO $
-                  getRevision env.envDb env.envTenantId workflowId revisionId
-              case result of
-                Left err -> throwWorkflowError err
-                Right r -> pure r
+            revisionById revisionId =
+              getRevH
+                :<|> checkRevH
+                :<|> revFilesH
+              where
+                getRevH = do
+                  requireAuth env authHeader
+                  result <-
+                    liftIO $
+                      getRevision env.envDb env.envTenantId workflowId revisionId
+                  case result of
+                    Left err -> throwWorkflowError err
+                    Right r -> pure r
 
-            checkRevH revisionId = do
-              requireAuth env authHeader
-              result <-
-                liftIO $
-                  checkRevision
-                    env.envConfig
-                    env.envDb
-                    env.envBlobStore
-                    env.envTenantId
-                    workflowId
-                    revisionId
-              case result of
-                Left err -> throwWorkflowError err
-                Right r -> pure r
+                checkRevH = do
+                  requireAuth env authHeader
+                  result <-
+                    liftIO $
+                      checkRevision
+                        env.envConfig
+                        env.envDb
+                        env.envBlobStore
+                        env.envTenantId
+                        workflowId
+                        revisionId
+                  case result of
+                    Left err -> throwWorkflowError err
+                    Right r -> pure r
+
+                revFilesH =
+                  listRevFilesH
+                    :<|> readRevFileH
+                  where
+                    listRevFilesH = do
+                      requireAuth env authHeader
+                      result <-
+                        liftIO $
+                          listRevisionFiles
+                            env.envDb
+                            env.envBlobStore
+                            env.envTenantId
+                            workflowId
+                            revisionId
+                      case result of
+                        Left err -> throwWorkflowError err
+                        Right files -> pure files
+
+                    readRevFileH pathSegments = do
+                      requireAuth env authHeader
+                      result <-
+                        liftIO $
+                          readRevisionFile
+                            env.envDb
+                            env.envBlobStore
+                            env.envTenantId
+                            workflowId
+                            revisionId
+                            pathSegments
+                      case result of
+                        Left err -> throwWorkflowError err
+                        Right bytes -> pure bytes
 
 -- Placeholder to document the AuthHeader-stripped workflows API shape.
 type WorkflowsApi'sTail =
@@ -383,10 +427,14 @@ type WorkflowsApi'sTail =
                :> ( ReqBody '[JSON] CreateRevisionRequest :> Post '[JSON] RevisionResponse
                       :<|> ReqBody '[OctetStream] ByteString :> Post '[JSON] RevisionResponse
                       :<|> Get '[JSON] [RevisionResponse]
-                      :<|> Capture "revision_id" UUID :> Get '[JSON] RevisionResponse
                       :<|> Capture "revision_id" UUID
-                        :> "check"
-                        :> Post '[JSON] CheckResult
+                        :> ( Get '[JSON] RevisionResponse
+                               :<|> "check" :> Post '[JSON] CheckResult
+                               :<|> "files"
+                                 :> ( Get '[JSON] RevisionFilesResponse
+                                        :<|> CaptureAll "path" Text :> Get '[OctetStream] ByteString
+                                    )
+                           )
                   )
          )
 
@@ -808,6 +856,8 @@ throwWorkflowError = \case
     throwJsonError err404 "not_found" "workflow not found"
   RevisionNotFound ->
     throwJsonError err404 "not_found" "revision not found"
+  RevisionFileNotFound ->
+    throwJsonError err404 "not_found" "file not found in revision"
   ValidationError code message ->
     throwJsonError err400 code message
 

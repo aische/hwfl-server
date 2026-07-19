@@ -1,6 +1,7 @@
 module HwflServer.WorkflowsSpec (spec) where
 
 import Control.Exception (try)
+import Data.ByteString.Char8 qualified as BS8
 import Data.Maybe (fromMaybe)
 import Data.Text qualified as T
 import HwflServer.BlobStore (newFsBlobStore)
@@ -15,6 +16,8 @@ import HwflServer.Hwfl.Bridge (CheckResult (..))
 import HwflServer.Workflows
   ( CreateRevisionRequest (..),
     CreateWorkflowRequest (..),
+    RevisionFileEntry (..),
+    RevisionFilesResponse (..),
     RevisionResponse (..),
     WorkflowDetail (..),
     WorkflowError (..),
@@ -23,7 +26,9 @@ import HwflServer.Workflows
     createRevision,
     createWorkflow,
     getWorkflow,
+    listRevisionFiles,
     listRevisions,
+    readRevisionFile,
     softDeleteWorkflow,
   )
 import System.Environment (lookupEnv)
@@ -109,6 +114,52 @@ spec = describe "workflows + revisions (Postgres)" $ do
                     Right xs ->
                       expectationFailure ("expected 1 revision, got " <> show (length xs))
                     Left err -> expectationFailure (show err)
+
+                  listed <-
+                    listRevisionFiles db store tenantId wid (rresId rev)
+                  case listed of
+                    Left err -> expectationFailure (show err)
+                    Right RevisionFilesResponse {rfrFiles, rfrEntryPath} -> do
+                      rfrEntryPath `shouldBe` Nothing
+                      map rfePath rfrFiles
+                        `shouldContain` ["project.json"]
+                      map rfePath rfrFiles
+                        `shouldContain` ["workflows/main.md"]
+                      readBack <-
+                        readRevisionFile
+                          db
+                          store
+                          tenantId
+                          wid
+                          (rresId rev)
+                          ["project.json"]
+                      case readBack of
+                        Right contents ->
+                          BS8.isInfixOf "\"name\"" contents `shouldBe` True
+                        Left err -> expectationFailure (show err)
+                      missing <-
+                        readRevisionFile
+                          db
+                          store
+                          tenantId
+                          wid
+                          (rresId rev)
+                          ["missing.txt"]
+                      missing `shouldBe` Left RevisionFileNotFound
+                      traversal <-
+                        readRevisionFile
+                          db
+                          store
+                          tenantId
+                          wid
+                          (rresId rev)
+                          ["..", "etc", "passwd"]
+                      case traversal of
+                        Left (ValidationError "invalid_path" _) -> pure ()
+                        other ->
+                          expectationFailure
+                            ("expected invalid_path, got: " <> show other)
+
                   del <- softDeleteWorkflow db tenantId wid
                   case del of
                     Right _ -> pure ()
