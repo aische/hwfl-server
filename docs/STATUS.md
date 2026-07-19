@@ -14,6 +14,8 @@ sandboxes for execution, HTTP + SSE over `Hwfl.Driver`. See [idea.md](idea.md).
 
 ## Done recently
 
+- Public-repo hygiene: `license-file: LICENSE`; README / hwfl-reference
+  point at https://github.com/aische/hwfl (sibling path dep, no Hackage)
 - Separate Postgres DB for tests (`hwfl_server_test`); truncate per
   `withTestDb` so `cabal test` cannot pollute server data
 - Revision file browse: `GET …/revisions/:id/files` + `…/files/*path`

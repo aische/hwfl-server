@@ -1,8 +1,8 @@
 # hwfl-server
 
-Remote control plane for [hwfl](../hwfl) workflows: HTTP + SSE over
-`Hwfl.Driver`, with Postgres + BlobStore as the durable system of record
-and ephemeral sandboxes for execution.
+Remote control plane for [hwfl](https://github.com/aische/hwfl) workflows:
+HTTP + SSE over `Hwfl.Driver`, with Postgres + BlobStore as the durable
+system of record and ephemeral sandboxes for execution.
 
 ## Quick start
 
@@ -53,5 +53,7 @@ curl -s -X POST http://127.0.0.1:8080/api/v1/check \
 
 ## Dependency
 
-hwfl is not on Hackage yet. Use the sibling checkout at `../hwfl`
-([docs/hwfl-reference.md](docs/hwfl-reference.md)).
+[hwfl](https://github.com/aische/hwfl) is not on Hackage yet.
+`cabal.project` expects a **sibling** checkout at `../hwfl` (clone both
+repos next to each other). Details:
+[docs/hwfl-reference.md](docs/hwfl-reference.md).

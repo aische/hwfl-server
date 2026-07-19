@@ -5,6 +5,7 @@ synopsis:           Remote control plane for hwfl workflows
 description:        HTTP + SSE control plane over Hwfl.Driver with Postgres
                     and BlobStore as the durable system of record.
 license:            BSD-3-Clause
+license-file:       LICENSE
 author:             Daniel van den Eijkel
 maintainer:         1515314+aische@users.noreply.github.com
 category:           Web
