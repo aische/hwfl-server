@@ -15,7 +15,7 @@ module HwflServer.Sandbox
 where
 
 import Codec.Archive.Tar qualified as Tar
-import Control.Monad (when)
+import Control.Monad (unless)
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
@@ -53,7 +53,7 @@ materializeFixture ::
   IO (BlobId, FilePath)
 materializeFixture dataRoot store tenantId fixtureDir = do
   exists <- doesDirectoryExist fixtureDir
-  when (not exists) $
+  unless exists $
     fail ("fixture directory not found: " <> fixtureDir)
   archive <- packDirectory fixtureDir
   blobId <- store.bsPut archive
@@ -149,7 +149,7 @@ writeBlobFile store (Just blobId) path = do
   BS.writeFile path bytes
 
 tearDownSandbox :: FilePath -> IO ()
-tearDownSandbox path = removePathForcibly path
+tearDownSandbox = removePathForcibly
 
 -- | Create an uncompressed ustar archive of @root@ (entries relative to root).
 packDirectory :: FilePath -> IO ByteString
@@ -179,11 +179,12 @@ data ArchiveEntry = ArchiveEntry
 listArchiveEntries :: ByteString -> Either Text [ArchiveEntry]
 listArchiveEntries archive =
   Tar.foldEntries
-    (\e acc -> case acc of
+    ( \e acc -> case acc of
         Left err -> Left err
-        Right xs -> Right (entryToArchiveEntry e : xs))
+        Right xs -> Right (entryToArchiveEntry e : xs)
+    )
     (Right [])
-    (\err -> Left (T.pack (show err)))
+    (Left . T.pack . show)
     (Tar.read (LBS.fromStrict archive))
 
 -- | Read one normal file from an uncompressed ustar archive.
@@ -192,11 +193,12 @@ readArchiveFile archive rawPath = do
   rel <- sanitizeArchivePath rawPath
   entries <-
     Tar.foldEntries
-      (\e acc -> case acc of
+      ( \e acc -> case acc of
           Left err -> Left err
-          Right xs -> Right (e : xs))
+          Right xs -> Right (e : xs)
+      )
       (Right [])
-      (\err -> Left (T.pack (show err)))
+      (Left . T.pack . show)
       (Tar.read (LBS.fromStrict archive))
   case find (\e -> normalise (Tar.entryPath e) == normalise rel) entries of
     Nothing -> Left "file not found in tip archive"
@@ -247,8 +249,7 @@ listRelativeFiltered keep root = go ""
     go rel = do
       let absPath = if null rel then root else root </> rel
       names <- listDirectory absPath
-      fmap concat $
-        mapM
+      concat <$> mapM
           ( \name -> do
               let childRel = if null rel then name else rel </> name
                   childAbs = root </> childRel

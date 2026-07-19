@@ -6,8 +6,10 @@ where
 
 import Control.Concurrent.STM (atomically, readTChan)
 import Control.Exception (bracket)
+import Control.Monad (unless)
 import Data.Aeson (encode, object, (.=))
 import Data.ByteString.Builder (lazyByteString)
+import Data.Maybe (fromMaybe)
 import Data.String (fromString)
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -124,7 +126,7 @@ handleSse env runIdText req respond =
             Left _ -> respond notFoundJson
             Right run -> do
               chan <- subscribe env.envObserverBus runId
-              let hwflRunId = maybe "" id run.rrHwflRunId
+              let hwflRunId = fromMaybe "" run.rrHwflRunId
                   heartbeatUs = env.envConfig.cfgSseHeartbeatSec * 1000000
               respond $
                 responseStream
@@ -145,9 +147,7 @@ handleSse env runIdText req respond =
                               Just ev -> do
                                 write (lazyByteString (formatSseFrame ev))
                                 flush
-                                if ev.leType == "finished"
-                                  then pure ()
-                                  else go
+                                unless (ev.leType == "finished") go
                       go
                   )
 

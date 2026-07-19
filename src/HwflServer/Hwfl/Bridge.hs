@@ -212,16 +212,13 @@ runDriver target workspace inputs provider catalogPath skipCheck cost mode mRunI
       }
 
 resumeDriver :: FilePath -> Text -> LlmProvider -> FilePath -> Observer -> IO RunOutcome
-resumeDriver workspace hwflRunId provider catalogPath observer =
-  driverResume workspace hwflRunId provider catalogPath observer
+resumeDriver = driverResume
 
 stepDriver :: FilePath -> Text -> LlmProvider -> FilePath -> Observer -> IO RunOutcome
-stepDriver workspace hwflRunId provider catalogPath observer =
-  driverStep workspace hwflRunId provider catalogPath observer
+stepDriver = driverStep
 
 approveDriver :: FilePath -> Text -> Bool -> LlmProvider -> FilePath -> Observer -> IO RunOutcome
-approveDriver workspace hwflRunId yes provider catalogPath observer =
-  driverApprove workspace hwflRunId yes provider catalogPath observer
+approveDriver = driverApprove
 
 outcomeStatus :: RunOutcome -> Text
 outcomeStatus = \case

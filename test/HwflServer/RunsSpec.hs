@@ -146,7 +146,7 @@ spec = describe "runs (Postgres)" $ do
           Left err -> expectationFailure ("list archive: " <> show err)
           Right entries -> do
             map aePath entries `shouldContain` ["agent-out.txt"]
-            any (\e -> T.isPrefixOf ".hwfl" (T.pack (aePath e))) entries
+            any (T.isPrefixOf ".hwfl" . T.pack . aePath) entries
               `shouldBe` False
 
   it "result tip parents the start tip and preserves tip files" $

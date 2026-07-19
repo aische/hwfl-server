@@ -29,7 +29,7 @@ import Hasql.Statement qualified as Statement
 newtype TenantId = TenantId {unTenantId :: UUID}
   deriving stock (Eq, Show)
 
-data Db = Db
+newtype Db = Db
   { dbPool :: Pool
   }
 

@@ -33,6 +33,7 @@ import Data.Aeson (FromJSON (..), ToJSON (..), Value, object, withObject, (.:), 
 import Data.ByteString (ByteString)
 import Data.ByteString qualified as BS
 import Data.Functor.Contravariant ((>$<))
+import Data.Maybe (isJust)
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Time (UTCTime)
@@ -91,7 +92,7 @@ data RevisionRow = RevisionRow
   }
   deriving stock (Eq, Show)
 
-data CreateWorkflowRequest = CreateWorkflowRequest
+newtype CreateWorkflowRequest = CreateWorkflowRequest
   { cwrName :: Text
   }
   deriving stock (Eq, Show)
@@ -602,7 +603,7 @@ resolveAllowedPath cfg path = do
             Left (ValidationError "invalid_path" "could not resolve local_path")
         Right absPath -> do
           absRoots <- mapM (fmap normalise . makeAbsolute) roots
-          if any (\root -> root `isPrefixPathOf` absPath) absRoots
+          if any (`isPrefixPathOf` absPath) absRoots
             then pure (Right absPath)
             else
               pure $
@@ -697,7 +698,7 @@ softDeleteWorkflowStatement =
     ( (fst >$< E.param (E.nonNullable E.uuid))
         <> (snd >$< E.param (E.nonNullable E.uuid))
     )
-    (fmap (maybe False (const True)) (D.rowMaybe (D.column (D.nonNullable D.bool))))
+    (fmap isJust (D.rowMaybe (D.column (D.nonNullable D.bool))))
 
 workflowExistsStatement :: Statement.Statement (UUID, UUID) Bool
 workflowExistsStatement =

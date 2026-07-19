@@ -143,7 +143,7 @@ instance FromJSON CreateRunRequest where
           crrClientRequestId = clientReq
         }
 
-data ApproveRequest = ApproveRequest
+newtype ApproveRequest = ApproveRequest
   { arYes :: Bool
   }
   deriving stock (Eq, Show)

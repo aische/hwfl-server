@@ -45,6 +45,7 @@ import HwflServer.Sandbox
     readArchiveFile,
   )
 import System.FilePath (joinPath)
+import Data.Maybe (isJust)
 
 newtype WorkspaceId = WorkspaceId {unWorkspaceId :: UUID}
   deriving stock (Eq, Show)
@@ -70,7 +71,7 @@ data TipRow = TipRow
   }
   deriving stock (Eq, Show)
 
-data CreateWorkspaceRequest = CreateWorkspaceRequest
+newtype CreateWorkspaceRequest = CreateWorkspaceRequest
   { cwrName :: Maybe Text
   }
   deriving stock (Eq, Show)
@@ -78,7 +79,7 @@ data CreateWorkspaceRequest = CreateWorkspaceRequest
 instance FromJSON CreateWorkspaceRequest where
   parseJSON = withObject "CreateWorkspaceRequest" $ \o -> do
     name <- o .:? "name"
-    pure (CreateWorkspaceRequest (fmap T.strip name >>= nonEmpty))
+    pure (CreateWorkspaceRequest (name >>= nonEmpty . T.strip))
     where
       nonEmpty t = if T.null t then Nothing else Just t
 
@@ -518,7 +519,7 @@ softDeleteWorkspaceStatement =
     ( (fst >$< E.param (E.nonNullable E.uuid))
         <> (snd >$< E.param (E.nonNullable E.uuid))
     )
-    (fmap (maybe False (const True)) (D.rowMaybe (D.column (D.nonNullable D.bool))))
+    (fmap isJust (D.rowMaybe (D.column (D.nonNullable D.bool))))
 
 workspaceExistsStatement :: Statement.Statement (UUID, UUID) Bool
 workspaceExistsStatement =
