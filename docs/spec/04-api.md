@@ -84,6 +84,8 @@ tip browse is control-plane read of stored archives, not live sandbox FS.
 | POST | `/runs/:run_id/step` | `driverStep` | 1 |
 | POST | `/runs/:run_id/resume` | `driverResume` | 1 |
 | POST | `/runs/:run_id/approve` | `driverApprove` (+ continue) | 1 |
+| POST | `/runs/:run_id/choose` | `driverChoose` (+ continue); body `{ "selected" }` | 1 |
+| POST | `/runs/:run_id/reply` | `driverReply` (+ continue); body `{ "text" }` | 1 |
 | GET | `/runs/:run_id/show` | `driverShow` or stored text | 1 |
 | GET | `/runs/:run_id/spans` | stored / warm `driverReadSpans` | 1 |
 | GET | `/runs/:run_id/snapshot` | **redacted** only | 1 |
@@ -113,10 +115,18 @@ tip browse is control-plane read of stored archives, not live sandbox FS.
 - `async: true` (Phase 2 default for non-mock): `202` + `{ run_id, job_id, status }`.
 - `async: false` (Phase 1 OK): block until first pause/complete/fail.
 
-### Pause / approve
+### Pause / human gates
 
-See [03-runtime.md](03-runtime.md) §3.1. On `awaiting_confirm`, API may
-return `202` with `code=awaiting_confirm` and confirm title/detail.
+See [03-runtime.md](03-runtime.md) §3.1–3.3. On pause statuses the API
+returns `202` with `code` matching run status and a gate envelope:
+
+| Status | Body fields (suggested) |
+| ------ | ----------------------- |
+| `awaiting_confirm` | `confirm: { title, detail }` |
+| `awaiting_choice` | `choice: { title, detail, options }` |
+| `awaiting_input` | `ask: { prompt, detail }` |
+
+`GET /runs/:id` should expose the same gate fields once persisted.
 
 ---
 
@@ -172,6 +182,9 @@ where applicable). Heartbeat every N seconds.
   }
 }
 ```
+
+Choice / ask pauses use the same envelope shape with `choice` or `ask`
+instead of `confirm` (see pause table above).
 
 ---
 

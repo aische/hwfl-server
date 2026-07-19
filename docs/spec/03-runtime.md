@@ -14,7 +14,9 @@ interpreter semantics. Authoritative Driver surface: hwfl
 | Start run | `driverRun` with `DriverRunRequest` |
 | One transition | `driverStep` |
 | Continue until pause/complete/fail | `driverResume` |
-| Confirm gate | `driverApprove` then continue (see below) |
+| Confirm gate | `driverApprove` then continue (see §3.1) |
+| Choice gate | `driverChoose` then continue (see §3.2) |
+| Ask / chat gate | `driverReply` then continue (see §3.3) |
 | Text inspect | `driverShow` |
 | Cold/warm inspect | `driverReadMeta` / `driverReadSpans` / `driverReadSnapshot` |
 
@@ -135,6 +137,43 @@ approve is mandatory.
 
 When status is `paused` (step mode) without confirm: client calls `step`
 or `resume`, not `approve`.
+
+### 3.2 Choice continuation policy
+
+When status is `awaiting_choice`:
+
+1. Client `POST …/choose` with `{ "selected": "<option>" }` (must be one
+   of the pause options; hwfl rejects otherwise).
+2. Optionally audit (dedicated human-event row or rely on run spans).
+3. Worker calls `driverChoose` with the same Observer wiring; continues
+   until next pause/complete/fail.
+
+Do **not** overload `approve`. Resume/step refuse while awaiting choice.
+
+### 3.3 Ask / reply continuation policy
+
+When status is `awaiting_input`:
+
+1. Client `POST …/reply` with `{ "text": "…" }`.
+2. Optionally audit; then `driverReply` + continue (chat loops may pause
+   again on the next `human.ask`).
+
+Resume/step refuse while awaiting input. Chat UX is a client loop over
+reply gates until the workflow completes (e.g. `/quit`).
+
+### 3.4 Pause field persistence
+
+On `OutcomePaused`, persist gate metadata on the run row for cold GET /
+HTTP 202 (not only SSE):
+
+| Status | Title/detail columns | Extra |
+| ------ | -------------------- | ----- |
+| `awaiting_confirm` | confirm title/detail | — |
+| `awaiting_choice` | choice title/detail | `choice_options` |
+| `awaiting_input` | ask prompt → title, detail | — |
+
+Today only confirm fills `confirm_*` via `outcomeConfirm`; choice/ask
+must be extended when wiring choose/reply HTTP.
 
 ---
 

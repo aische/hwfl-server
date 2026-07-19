@@ -59,7 +59,9 @@ Control-plane status (Postgres). Superset of hwfl `RunMeta.rmStatus`:
 | `starting` | worker | Claimed; materializing / building provider |
 | `running` | worker / Observer | Machine executing |
 | `paused` | Observer / outcome | Step gate or non-confirm pause |
-| `awaiting_confirm` | Observer / outcome | Needs approve |
+| `awaiting_confirm` | Observer / outcome | Needs `approve` |
+| `awaiting_choice` | Observer / outcome | Needs `choose` |
+| `awaiting_input` | Observer / outcome | Needs `reply` (ask / chat) |
 | `completed` | Observer / outcome | Success |
 | `failed` | Observer / outcome | Terminal failure |
 | `cancelled` | control plane | Best-effort cancel (v0 may be limited) |
