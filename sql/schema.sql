@@ -94,6 +94,7 @@ CREATE TABLE runs (
   error_message           text NULL,
   confirm_title           text NULL,
   confirm_detail          text NULL,
+  choice_options          jsonb NULL,
   outcome_summary         jsonb NULL,
   snapshot_seq            int NULL,
   meta_blob_id            text NULL,

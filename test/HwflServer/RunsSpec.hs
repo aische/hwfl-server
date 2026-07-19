@@ -22,17 +22,21 @@ import HwflServer.Hwfl.ObserverBus
 import HwflServer.Jobs (AsyncEnqueueResponse (..))
 import HwflServer.Runs
   ( ApproveRequest (..),
+    ChooseRequest (..),
     CreateRunRequest (..),
     CreateRunResult (..),
+    ReplyRequest (..),
     RunError (..),
     RunResponse (..),
     approveRun,
+    chooseRun,
     createAndStartRun,
     getRun,
     getRunMeta,
     getRunShow,
     getRunSnapshot,
     getRunSpans,
+    replyRun,
     resumeRun,
     stepRun,
     tearDownIdleSandboxes,
@@ -278,6 +282,200 @@ spec = describe "runs (Postgres)" $ do
         Right done -> do
           rrStatus done `shouldBe` "completed"
           rrSandboxPath done `shouldBe` Nothing
+
+  it "pauses on choice, then choose completes" $
+    withDb $ \cfg db store bus tenantId -> do
+      (wid, rid, wsid) <- setupWorkflow cfg db store tenantId "run-choose" "choose-demo"
+      paused <-
+        expectSync
+          =<< createAndStartRun
+            cfg
+            db
+            store
+            bus
+            tenantId
+            CreateRunRequest
+              { crrWorkflowId = wid,
+                crrWorkflowRevisionId = Just rid,
+                crrWorkspaceId = wsid,
+                crrWorkspaceTipId = Nothing,
+                crrInputs = object [],
+                crrMode = "run",
+                crrProvider = "mock",
+                crrSkipCheck = False,
+                crrCost = False,
+                crrAsync = False,
+                crrClientRequestId = Nothing
+              }
+      rrStatus paused `shouldBe` "awaiting_choice"
+      rrConfirmTitle paused `shouldBe` Just "Deploy target?"
+      rrChoiceOptions paused `shouldBe` Just ["staging", "prod", "abort"]
+      rrSandboxPath paused `shouldSatisfy` (/= Nothing)
+      chosen <-
+        chooseRun
+          cfg
+          db
+          store
+          bus
+          tenantId
+          (rrId paused)
+          (ChooseRequest "staging")
+      case chosen of
+        Left err -> expectationFailure ("choose: " <> show err)
+        Right done -> do
+          rrStatus done `shouldBe` "completed"
+          rrSandboxPath done `shouldBe` Nothing
+          rrChoiceOptions done `shouldBe` Nothing
+
+  it "rejects invalid choice selection without changing status" $
+    withDb $ \cfg db store bus tenantId -> do
+      (wid, rid, wsid) <- setupWorkflow cfg db store tenantId "run-choose" "choose-invalid"
+      paused <-
+        expectSync
+          =<< createAndStartRun
+            cfg
+            db
+            store
+            bus
+            tenantId
+            CreateRunRequest
+              { crrWorkflowId = wid,
+                crrWorkflowRevisionId = Just rid,
+                crrWorkspaceId = wsid,
+                crrWorkspaceTipId = Nothing,
+                crrInputs = object [],
+                crrMode = "run",
+                crrProvider = "mock",
+                crrSkipCheck = False,
+                crrCost = False,
+                crrAsync = False,
+                crrClientRequestId = Nothing
+              }
+      bad <-
+        chooseRun
+          cfg
+          db
+          store
+          bus
+          tenantId
+          (rrId paused)
+          (ChooseRequest "nope")
+      case bad of
+        Left (ValidationError "invalid_choice" _) -> pure ()
+        other -> expectationFailure ("expected invalid_choice, got: " <> show other)
+      still <- getRun db tenantId (rrId paused)
+      case still of
+        Right r -> rrStatus r `shouldBe` "awaiting_choice"
+        Left err -> expectationFailure ("get run: " <> show err)
+
+  it "rejects choose while awaiting confirm" $
+    withDb $ \cfg db store bus tenantId -> do
+      (wid, rid, wsid) <- setupWorkflow cfg db store tenantId "run-confirm" "choose-wrong-status"
+      paused <-
+        expectSync
+          =<< createAndStartRun
+            cfg
+            db
+            store
+            bus
+            tenantId
+            CreateRunRequest
+              { crrWorkflowId = wid,
+                crrWorkflowRevisionId = Just rid,
+                crrWorkspaceId = wsid,
+                crrWorkspaceTipId = Nothing,
+                crrInputs = object [],
+                crrMode = "run",
+                crrProvider = "mock",
+                crrSkipCheck = False,
+                crrCost = False,
+                crrAsync = False,
+                crrClientRequestId = Nothing
+              }
+      chosen <-
+        chooseRun
+          cfg
+          db
+          store
+          bus
+          tenantId
+          (rrId paused)
+          (ChooseRequest "staging")
+      case chosen of
+        Left (Conflict "conflict" _) -> pure ()
+        other -> expectationFailure ("expected conflict, got: " <> show other)
+
+  it "pauses on ask, then reply /quit completes" $
+    withDb $ \cfg db store bus tenantId -> do
+      (wid, rid, wsid) <- setupWorkflow cfg db store tenantId "run-chat" "chat-demo"
+      paused <-
+        expectSync
+          =<< createAndStartRun
+            cfg
+            db
+            store
+            bus
+            tenantId
+            CreateRunRequest
+              { crrWorkflowId = wid,
+                crrWorkflowRevisionId = Just rid,
+                crrWorkspaceId = wsid,
+                crrWorkspaceTipId = Nothing,
+                crrInputs = object [],
+                crrMode = "run",
+                crrProvider = "mock",
+                crrSkipCheck = False,
+                crrCost = False,
+                crrAsync = False,
+                crrClientRequestId = Nothing
+              }
+      rrStatus paused `shouldBe` "awaiting_input"
+      rrConfirmTitle paused `shouldBe` Just "You>"
+      rrSandboxPath paused `shouldSatisfy` (/= Nothing)
+      replied <-
+        replyRun
+          cfg
+          db
+          store
+          bus
+          tenantId
+          (rrId paused)
+          (ReplyRequest "/quit")
+      case replied of
+        Left err -> expectationFailure ("reply: " <> show err)
+        Right done -> do
+          rrStatus done `shouldBe` "completed"
+          rrSandboxPath done `shouldBe` Nothing
+
+  it "rejects resume while awaiting choice" $
+    withDb $ \cfg db store bus tenantId -> do
+      (wid, rid, wsid) <- setupWorkflow cfg db store tenantId "run-choose" "choose-resume"
+      paused <-
+        expectSync
+          =<< createAndStartRun
+            cfg
+            db
+            store
+            bus
+            tenantId
+            CreateRunRequest
+              { crrWorkflowId = wid,
+                crrWorkflowRevisionId = Just rid,
+                crrWorkspaceId = wsid,
+                crrWorkspaceTipId = Nothing,
+                crrInputs = object [],
+                crrMode = "run",
+                crrProvider = "mock",
+                crrSkipCheck = False,
+                crrCost = False,
+                crrAsync = False,
+                crrClientRequestId = Nothing
+              }
+      resumed <- resumeRun cfg db store bus tenantId (rrId paused)
+      case resumed of
+        Left (Conflict "awaiting_choice" msg) ->
+          T.isInfixOf "call choose" msg `shouldBe` True
+        other -> expectationFailure ("expected conflict, got: " <> show other)
 
   it "rejects resume while awaiting confirm" $
     withDb $ \cfg db store bus tenantId -> do

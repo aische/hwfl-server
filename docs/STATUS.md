@@ -4,8 +4,8 @@ Last updated: 2026-07-19
 
 ## Current focus
 
-HTTP choose / reply for hwfl human gates (`awaiting_choice` /
-`awaiting_input`). Mirror existing approve path; then Phase 3 / sandbox GC.
+Discard / GC stranded warm sandboxes; then Phase 3 (users / API keys,
+caps, GC).
 
 ## North star
 
@@ -14,21 +14,23 @@ sandboxes for execution, HTTP + SSE over `Hwfl.Driver`. See [idea.md](idea.md).
 
 ## Done recently
 
-- Pause statuses for choice/ask (`awaiting_choice` / `awaiting_input`),
-  SSE `choice_options`, resume/step conflicts; choose/reply HTTP still open
+- HTTP choose / reply: Bridge + Runs + API; pause fields /
+  `choice_options`; fixtures `run-choose` / `run-chat`; tests green
+- Pause statuses for choice/ask; SSE `choice_options`; resume/step
+  conflicts point at choose/reply
 - `HWFL_SERVER_LLM_DUMP`; public-repo hygiene; separate test Postgres;
   revision file browse; tip-before-teardown; Phase 1–2
 
 ## Blockers
 
-None. Existing Postgres volumes need wipe/re-apply for new run statuses
-(`awaiting_choice`, `awaiting_input`) in `runs_status_check`.
+None. Existing Postgres volumes: additive `choice_options` via
+`ensureSchema` migration; wipe still needed if status CHECK predates
+`awaiting_choice` / `awaiting_input`.
 
 ## Next up
 
-1. Wire `POST …/choose` + `POST …/reply` (see [TASKS.md](TASKS.md))
-2. Discard / GC stranded warm sandboxes
-3. Phase 3: Users / API keys, caps, GC
+1. Discard / GC stranded warm sandboxes
+2. Phase 3: Users / API keys, caps, GC
 
 ## Deferred
 

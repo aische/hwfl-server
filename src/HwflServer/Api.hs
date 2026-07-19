@@ -29,8 +29,10 @@ import HwflServer.Hwfl.ObserverBus (ObserverBus)
 import HwflServer.Jobs (AsyncEnqueueResponse)
 import HwflServer.Runs
   ( ApproveRequest (..),
+    ChooseRequest (..),
     CreateRunRequest (..),
     CreateRunResult (..),
+    ReplyRequest (..),
     RunError,
     RunResponse,
   )
@@ -203,6 +205,8 @@ type RunsApi =
                     :<|> "step" :> Post '[JSON] RunResponse
                     :<|> "resume" :> Post '[JSON] RunResponse
                     :<|> "approve" :> ReqBody '[JSON] ApproveRequest :> Post '[JSON] RunResponse
+                    :<|> "choose" :> ReqBody '[JSON] ChooseRequest :> Post '[JSON] RunResponse
+                    :<|> "reply" :> ReqBody '[JSON] ReplyRequest :> Post '[JSON] RunResponse
                     :<|> "meta" :> Get '[JSON] Aeson.Value
                     :<|> "spans"
                       :> QueryParam "name_prefix" Text
@@ -617,6 +621,8 @@ runsServer env authHeader =
         :<|> stepH
         :<|> resumeH
         :<|> approveH
+        :<|> chooseH
+        :<|> replyH
         :<|> metaH
         :<|> spansH
         :<|> snapshotH
@@ -672,6 +678,38 @@ runsServer env authHeader =
                 runId
                 req
                 "bearer:default"
+          case result of
+            Left err -> throwRunError err
+            Right r -> respondRun r
+
+        chooseH req = do
+          requireAuth env authHeader
+          result <-
+            liftIO $
+              Runs.chooseRun
+                env.envConfig
+                env.envDb
+                env.envBlobStore
+                env.envObserverBus
+                env.envTenantId
+                runId
+                req
+          case result of
+            Left err -> throwRunError err
+            Right r -> respondRun r
+
+        replyH req = do
+          requireAuth env authHeader
+          result <-
+            liftIO $
+              Runs.replyRun
+                env.envConfig
+                env.envDb
+                env.envBlobStore
+                env.envObserverBus
+                env.envTenantId
+                runId
+                req
           case result of
             Left err -> throwRunError err
             Right r -> respondRun r
@@ -745,6 +783,8 @@ type RunsApi'sTail =
              :<|> "step" :> Post '[JSON] RunResponse
              :<|> "resume" :> Post '[JSON] RunResponse
              :<|> "approve" :> ReqBody '[JSON] ApproveRequest :> Post '[JSON] RunResponse
+             :<|> "choose" :> ReqBody '[JSON] ChooseRequest :> Post '[JSON] RunResponse
+             :<|> "reply" :> ReqBody '[JSON] ReplyRequest :> Post '[JSON] RunResponse
              :<|> "meta" :> Get '[JSON] Aeson.Value
              :<|> "spans"
                :> QueryParam "name_prefix" Text
@@ -790,26 +830,71 @@ throwPauseResponse r code =
                 prError =
                   PauseError
                     { peCode = code,
-                      peMessage =
-                        case (r.rrConfirmTitle, r.rrErrorMessage) of
-                          (Just title, _) -> "awaiting confirm: " <> title
-                          (_, Just msg) -> msg
-                          _ -> code,
+                      peMessage = pauseMessage r code,
                       peRunId = show r.rrId,
-                      peConfirm =
-                        case (r.rrConfirmTitle, r.rrConfirmDetail) of
-                          (Nothing, Nothing) -> Nothing
-                          (title, detail) ->
-                            Just
-                              ConfirmBody
-                                { cbTitle = fromMaybe "" title,
-                                  cbDetail = fromMaybe "" detail
-                                }
+                      peConfirm = pauseConfirm r code,
+                      peChoice = pauseChoice r code,
+                      peAsk = pauseAsk r code
                     },
                 prRun = r
               },
         errHeaders = [("Content-Type", "application/json")]
       }
+
+pauseMessage :: RunResponse -> Text -> Text
+pauseMessage r code =
+  case code of
+    "awaiting_confirm" ->
+      case r.rrConfirmTitle of
+        Just title -> "awaiting confirm: " <> title
+        Nothing -> fromMaybe code r.rrErrorMessage
+    "awaiting_choice" ->
+      case r.rrConfirmTitle of
+        Just title -> "awaiting choice: " <> title
+        Nothing -> fromMaybe code r.rrErrorMessage
+    "awaiting_input" ->
+      case r.rrConfirmTitle of
+        Just prompt -> "awaiting input: " <> prompt
+        Nothing -> fromMaybe code r.rrErrorMessage
+    _ ->
+      case (r.rrConfirmTitle, r.rrErrorMessage) of
+        (_, Just msg) -> msg
+        (Just title, _) -> title
+        _ -> code
+
+pauseConfirm :: RunResponse -> Text -> Maybe ConfirmBody
+pauseConfirm r = \case
+  "awaiting_confirm" ->
+    case (r.rrConfirmTitle, r.rrConfirmDetail) of
+      (Nothing, Nothing) -> Nothing
+      (title, detail) ->
+        Just
+          ConfirmBody
+            { cbTitle = fromMaybe "" title,
+              cbDetail = fromMaybe "" detail
+            }
+  _ -> Nothing
+
+pauseChoice :: RunResponse -> Text -> Maybe ChoiceBody
+pauseChoice r = \case
+  "awaiting_choice" ->
+    Just
+      ChoiceBody
+        { chbTitle = fromMaybe "" r.rrConfirmTitle,
+          chbDetail = fromMaybe "" r.rrConfirmDetail,
+          chbOptions = fromMaybe [] r.rrChoiceOptions
+        }
+  _ -> Nothing
+
+pauseAsk :: RunResponse -> Text -> Maybe AskBody
+pauseAsk r = \case
+  "awaiting_input" ->
+    Just
+      AskBody
+        { abPrompt = fromMaybe "" r.rrConfirmTitle,
+          abDetail = fromMaybe "" r.rrConfirmDetail
+        }
+  _ -> Nothing
 
 data ConfirmBody = ConfirmBody
   { cbTitle :: Text,
@@ -820,11 +905,37 @@ data ConfirmBody = ConfirmBody
 instance ToJSON ConfirmBody where
   toJSON c = object ["title" .= c.cbTitle, "detail" .= c.cbDetail]
 
+data ChoiceBody = ChoiceBody
+  { chbTitle :: Text,
+    chbDetail :: Text,
+    chbOptions :: [Text]
+  }
+  deriving stock (Eq, Show)
+
+instance ToJSON ChoiceBody where
+  toJSON c =
+    object
+      [ "title" .= c.chbTitle,
+        "detail" .= c.chbDetail,
+        "options" .= c.chbOptions
+      ]
+
+data AskBody = AskBody
+  { abPrompt :: Text,
+    abDetail :: Text
+  }
+  deriving stock (Eq, Show)
+
+instance ToJSON AskBody where
+  toJSON a = object ["prompt" .= a.abPrompt, "detail" .= a.abDetail]
+
 data PauseError = PauseError
   { peCode :: Text,
     peMessage :: Text,
     peRunId :: String,
-    peConfirm :: Maybe ConfirmBody
+    peConfirm :: Maybe ConfirmBody,
+    peChoice :: Maybe ChoiceBody,
+    peAsk :: Maybe AskBody
   }
   deriving stock (Eq, Show)
 
@@ -836,6 +947,8 @@ instance ToJSON PauseError where
         "run_id" .= e.peRunId
       ]
         ++ maybe [] (\c -> ["confirm" .= c]) e.peConfirm
+        ++ maybe [] (\c -> ["choice" .= c]) e.peChoice
+        ++ maybe [] (\a -> ["ask" .= a]) e.peAsk
 
 data PauseResponse = PauseResponse
   { prOk :: Bool,

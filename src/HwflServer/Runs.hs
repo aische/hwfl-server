@@ -3,6 +3,8 @@ module HwflServer.Runs
   ( RunId (..),
     CreateRunRequest (..),
     ApproveRequest (..),
+    ChooseRequest (..),
+    ReplyRequest (..),
     RunResponse (..),
     RunError (..),
     CreateRunResult (..),
@@ -12,6 +14,8 @@ module HwflServer.Runs
     resumeRun,
     stepRun,
     approveRun,
+    chooseRun,
+    replyRun,
     getRunMeta,
     getRunSpans,
     getRunSnapshot,
@@ -23,7 +27,7 @@ where
 
 import Control.Exception (SomeException, bracket, try)
 import Control.Monad (when)
-import Data.Aeson (FromJSON (..), ToJSON (..), object, withObject, (.:), (.:?), (.=))
+import Data.Aeson (FromJSON (..), Result (..), ToJSON (..), object, withObject, (.:), (.:?), (.=))
 import Data.Aeson qualified as Aeson
 import Data.Aeson.KeyMap qualified as KM
 import Data.ByteString qualified as BS
@@ -55,16 +59,18 @@ import HwflServer.Config (Config (..))
 import HwflServer.Db (Db, TenantId (..), runSession)
 import HwflServer.Hwfl.Bridge
   ( approveDriver,
+    chooseDriver,
     inputsFromJson,
-    outcomeConfirm,
     outcomeError,
     outcomeHwflRunId,
+    outcomePauseFields,
     outcomeStatus,
     outcomeSummary,
     parseShowMode,
     readMetaJson,
     readRedactedSnapshotJson,
     readSpansJson,
+    replyDriver,
     resolveModelCatalog,
     resolveProvider,
     resumeDriver,
@@ -152,6 +158,24 @@ instance FromJSON ApproveRequest where
   parseJSON = withObject "ApproveRequest" $ \o ->
     ApproveRequest <$> o .: "yes"
 
+newtype ChooseRequest = ChooseRequest
+  { crSelected :: Text
+  }
+  deriving stock (Eq, Show)
+
+instance FromJSON ChooseRequest where
+  parseJSON = withObject "ChooseRequest" $ \o ->
+    ChooseRequest <$> o .: "selected"
+
+newtype ReplyRequest = ReplyRequest
+  { rrText :: Text
+  }
+  deriving stock (Eq, Show)
+
+instance FromJSON ReplyRequest where
+  parseJSON = withObject "ReplyRequest" $ \o ->
+    ReplyRequest <$> o .: "text"
+
 data RunResponse = RunResponse
   { rrId :: UUID,
     rrWorkflowId :: UUID,
@@ -170,6 +194,7 @@ data RunResponse = RunResponse
     rrErrorMessage :: Maybe Text,
     rrConfirmTitle :: Maybe Text,
     rrConfirmDetail :: Maybe Text,
+    rrChoiceOptions :: Maybe [Text],
     rrOutcomeSummary :: Maybe Aeson.Value,
     rrSandboxPath :: Maybe Text,
     rrStartedAt :: Maybe UTCTime,
@@ -199,6 +224,7 @@ instance ToJSON RunResponse where
         "error_message" .= r.rrErrorMessage,
         "confirm_title" .= r.rrConfirmTitle,
         "confirm_detail" .= r.rrConfirmDetail,
+        "choice_options" .= r.rrChoiceOptions,
         "outcome_summary" .= r.rrOutcomeSummary,
         "sandbox_path" .= r.rrSandboxPath,
         "started_at" .= r.rrStartedAt,
@@ -230,6 +256,7 @@ data RunRow = RunRow
     rowErrorMessage :: Maybe Text,
     rowConfirmTitle :: Maybe Text,
     rowConfirmDetail :: Maybe Text,
+    rowChoiceOptions :: Maybe [Text],
     rowOutcomeSummary :: Maybe Aeson.Value,
     rowSandboxPath :: Maybe Text,
     rowStartedAt :: Maybe UTCTime,
@@ -295,6 +322,7 @@ rowToResponse r =
       rrErrorMessage = r.rowErrorMessage,
       rrConfirmTitle = r.rowConfirmTitle,
       rrConfirmDetail = r.rowConfirmDetail,
+      rrChoiceOptions = r.rowChoiceOptions,
       rrOutcomeSummary = r.rowOutcomeSummary,
       rrSandboxPath = r.rowSandboxPath,
       rrStartedAt = r.rowStartedAt,
@@ -384,14 +412,14 @@ resumeRun cfg db store bus tenant runId = do
             Left
               ( Conflict
                   "awaiting_choice"
-                  "run is awaiting choice; choose/reply HTTP not wired yet"
+                  "run is awaiting choice; call choose instead of resume"
               )
         "awaiting_input" ->
           pure $
             Left
               ( Conflict
                   "awaiting_input"
-                  "run is awaiting input; choose/reply HTTP not wired yet"
+                  "run is awaiting input; call reply instead of resume"
               )
         other ->
           pure $
@@ -432,14 +460,14 @@ stepRun cfg db store bus tenant runId = do
             Left
               ( Conflict
                   "awaiting_choice"
-                  "run is awaiting choice; choose/reply HTTP not wired yet"
+                  "run is awaiting choice; call choose instead of step"
               )
         "awaiting_input" ->
           pure $
             Left
               ( Conflict
                   "awaiting_input"
-                  "run is awaiting input; choose/reply HTTP not wired yet"
+                  "run is awaiting input; call reply instead of step"
               )
         other ->
           pure $
@@ -493,6 +521,76 @@ approveRun cfg db store bus tenant runId req actorLabel = do
               ( Conflict
                   "conflict"
                   ("cannot approve run in status " <> other)
+              )
+
+chooseRun ::
+  Config ->
+  Db ->
+  BlobStore ->
+  ObserverBus ->
+  TenantId ->
+  UUID ->
+  ChooseRequest ->
+  IO (Either RunError RunResponse)
+chooseRun cfg db store bus tenant runId req = do
+  mRow <-
+    runSession db $
+      Session.statement (unTenantId tenant, runId) getRunStatement
+  case mRow of
+    Nothing -> pure (Left RunNotFound)
+    Just row ->
+      case row.rowStatus of
+        "awaiting_choice" ->
+          case row.rowChoiceOptions of
+            Just opts
+              | req.crSelected `notElem` opts ->
+                  pure $
+                    Left
+                      ( ValidationError
+                          "invalid_choice"
+                          ( "choice "
+                              <> req.crSelected
+                              <> " is not one of: "
+                              <> T.intercalate ", " opts
+                          )
+                      )
+            _ ->
+              continueExisting cfg db store bus tenant row $ \ws hid provider catalog obs ->
+                chooseDriver ws hid req.crSelected provider catalog obs
+        other ->
+          pure $
+            Left
+              ( Conflict
+                  "conflict"
+                  ("cannot choose run in status " <> other)
+              )
+
+replyRun ::
+  Config ->
+  Db ->
+  BlobStore ->
+  ObserverBus ->
+  TenantId ->
+  UUID ->
+  ReplyRequest ->
+  IO (Either RunError RunResponse)
+replyRun cfg db store bus tenant runId req = do
+  mRow <-
+    runSession db $
+      Session.statement (unTenantId tenant, runId) getRunStatement
+  case mRow of
+    Nothing -> pure (Left RunNotFound)
+    Just row ->
+      case row.rowStatus of
+        "awaiting_input" ->
+          continueExisting cfg db store bus tenant row $ \ws hid provider catalog obs ->
+            replyDriver ws hid req.rrText provider catalog obs
+        other ->
+          pure $
+            Left
+              ( Conflict
+                  "conflict"
+                  ("cannot reply to run in status " <> other)
               )
 
 executeQueuedStart ::
@@ -972,6 +1070,7 @@ checkpointRunRow runId hwflRunId =
       rowErrorMessage = Nothing,
       rowConfirmTitle = Nothing,
       rowConfirmDetail = Nothing,
+      rowChoiceOptions = Nothing,
       rowOutcomeSummary = Nothing,
       rowSandboxPath = Nothing,
       rowStartedAt = Nothing,
@@ -1013,6 +1112,7 @@ finalizeDriverError db store tenant row warm err = do
           Just message,
           Nothing :: Maybe Text,
           Nothing :: Maybe Text,
+          Nothing :: Maybe Aeson.Value,
           Just (object ["error" .= message]),
           if tipOk then Nothing else Just (T.pack warm.wsRoot),
           True
@@ -1036,7 +1136,7 @@ finalizeOutcome ::
   IO (Either RunError RunResponse)
 finalizeOutcome db store tenant row warm outcome = do
   let status = outcomeStatus outcome
-      (confirmTitle, confirmDetail) = outcomeConfirm outcome
+      (confirmTitle, confirmDetail, choiceOptions) = outcomePauseFields outcome
       summary = outcomeSummary outcome
       hwflRunId = outcomeHwflRunId outcome
       mErr = outcomeError outcome
@@ -1060,6 +1160,7 @@ finalizeOutcome db store tenant row warm outcome = do
           errMsg,
           confirmTitle,
           confirmDetail,
+          fmap toJSON choiceOptions,
           summary,
           if terminal && tipOk then Nothing else Just (T.pack warm.wsRoot),
           terminal
@@ -1269,6 +1370,7 @@ runRowDecoder =
     <*> D.column (D.nullable D.text)
     <*> D.column (D.nullable D.text)
     <*> D.column (D.nullable D.text)
+    <*> (decodeChoiceOptions <$> D.column (D.nullable D.jsonb))
     <*> D.column (D.nullable D.jsonb)
     <*> D.column (D.nullable D.text)
     <*> D.column (D.nullable D.timestamptz)
@@ -1276,12 +1378,20 @@ runRowDecoder =
     <*> D.column (D.nonNullable D.timestamptz)
     <*> D.column (D.nonNullable D.timestamptz)
 
+decodeChoiceOptions :: Maybe Aeson.Value -> Maybe [Text]
+decodeChoiceOptions = \case
+  Nothing -> Nothing
+  Just v -> case Aeson.fromJSON v of
+    Success xs -> Just xs
+    Error _ -> Nothing
+
 runSelectCols :: Text
 runSelectCols =
   "id, workflow_id, workflow_revision_id, workspace_id, workspace_tip_id, \
   \hwfl_run_id, status, inputs, provider_name, mode, skip_check, cost_enabled, \
   \client_request_id, error_code, error_message, confirm_title, confirm_detail, \
-  \outcome_summary, sandbox_path, started_at, finished_at, created_at, updated_at"
+  \choice_options, outcome_summary, sandbox_path, started_at, finished_at, \
+  \created_at, updated_at"
 
 insertRunStatement ::
   Statement.Statement
@@ -1489,6 +1599,7 @@ finalizeRunStatement ::
       Maybe Text,
       Maybe Text,
       Maybe Aeson.Value,
+      Maybe Aeson.Value,
       Maybe Text,
       Bool
     )
@@ -1501,24 +1612,26 @@ finalizeRunStatement =
       \  error_message = $5, \
       \  confirm_title = $6, \
       \  confirm_detail = $7, \
-      \  outcome_summary = $8, \
-      \  sandbox_path = $9, \
-      \  finished_at = CASE WHEN $10 THEN now() ELSE finished_at END, \
+      \  choice_options = $8, \
+      \  outcome_summary = $9, \
+      \  sandbox_path = $10, \
+      \  finished_at = CASE WHEN $11 THEN now() ELSE finished_at END, \
       \  updated_at = now() \
       \WHERE tenant_id = $1 AND id = $2 \
       \RETURNING "
         <> runSelectCols
     )
-    ( ((\(a, _, _, _, _, _, _, _, _, _) -> a) >$< E.param (E.nonNullable E.uuid))
-        <> ((\(_, b, _, _, _, _, _, _, _, _) -> b) >$< E.param (E.nonNullable E.uuid))
-        <> ((\(_, _, c, _, _, _, _, _, _, _) -> c) >$< E.param (E.nonNullable E.text))
-        <> ((\(_, _, _, d, _, _, _, _, _, _) -> d) >$< E.param (E.nullable E.text))
-        <> ((\(_, _, _, _, e, _, _, _, _, _) -> e) >$< E.param (E.nullable E.text))
-        <> ((\(_, _, _, _, _, f, _, _, _, _) -> f) >$< E.param (E.nullable E.text))
-        <> ((\(_, _, _, _, _, _, g, _, _, _) -> g) >$< E.param (E.nullable E.text))
-        <> ((\(_, _, _, _, _, _, _, h, _, _) -> h) >$< E.param (E.nullable E.jsonb))
-        <> ((\(_, _, _, _, _, _, _, _, i, _) -> i) >$< E.param (E.nullable E.text))
-        <> ((\(_, _, _, _, _, _, _, _, _, j) -> j) >$< E.param (E.nonNullable E.bool))
+    ( ((\(a, _, _, _, _, _, _, _, _, _, _) -> a) >$< E.param (E.nonNullable E.uuid))
+        <> ((\(_, b, _, _, _, _, _, _, _, _, _) -> b) >$< E.param (E.nonNullable E.uuid))
+        <> ((\(_, _, c, _, _, _, _, _, _, _, _) -> c) >$< E.param (E.nonNullable E.text))
+        <> ((\(_, _, _, d, _, _, _, _, _, _, _) -> d) >$< E.param (E.nullable E.text))
+        <> ((\(_, _, _, _, e, _, _, _, _, _, _) -> e) >$< E.param (E.nullable E.text))
+        <> ((\(_, _, _, _, _, f, _, _, _, _, _) -> f) >$< E.param (E.nullable E.text))
+        <> ((\(_, _, _, _, _, _, g, _, _, _, _) -> g) >$< E.param (E.nullable E.text))
+        <> ((\(_, _, _, _, _, _, _, h, _, _, _) -> h) >$< E.param (E.nullable E.jsonb))
+        <> ((\(_, _, _, _, _, _, _, _, i, _, _) -> i) >$< E.param (E.nullable E.jsonb))
+        <> ((\(_, _, _, _, _, _, _, _, _, j, _) -> j) >$< E.param (E.nullable E.text))
+        <> ((\(_, _, _, _, _, _, _, _, _, _, k) -> k) >$< E.param (E.nonNullable E.bool))
     )
     (D.rowMaybe runRowDecoder)
 

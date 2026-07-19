@@ -160,8 +160,8 @@ CREATE TABLE runs (
   error_message          text NULL,
   confirm_title          text NULL,
   confirm_detail         text NULL,
-  -- Planned with choose/reply HTTP: choice_options text[] or jsonb NULL
-  -- (reuse confirm_* for choice title/detail and ask prompt/detail).
+  choice_options         jsonb NULL,
+  -- reuse confirm_* for choice title/detail and ask prompt/detail
   outcome_summary        jsonb NULL,
   snapshot_seq           int NULL,
   meta_blob_id           text NULL,

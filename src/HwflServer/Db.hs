@@ -61,7 +61,8 @@ runSession db session = do
 formatUsageError :: UsageError -> String
 formatUsageError = show
 
--- | Apply @sql/schema.sql@ once when the @tenants@ table is missing.
+-- | Apply @sql/schema.sql@ once when the @tenants@ table is missing, then
+-- run additive migrations for existing databases.
 ensureSchema :: Db -> FilePath -> IO ()
 ensureSchema db schemaPath = do
   exists <- runSession db (Session.statement () tenantsExistsStatement)
@@ -70,6 +71,14 @@ ensureSchema db schemaPath = do
     else do
       sql <- TE.decodeUtf8 <$> BS.readFile schemaPath
       runSession db (Session.script sql)
+  ensureAdditiveMigrations db
+
+-- | Idempotent column / constraint upgrades for DBs created from older schemas.
+ensureAdditiveMigrations :: Db -> IO ()
+ensureAdditiveMigrations db =
+  runSession db $
+    Session.script
+      "ALTER TABLE runs ADD COLUMN IF NOT EXISTS choice_options jsonb;"
 
 -- | Wipe tenant-owned tables for hermetic tests. Keeps @tenants@.
 truncateAppTables :: Db -> IO ()

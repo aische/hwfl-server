@@ -4,23 +4,6 @@ Active work only. Archive completed sections to `log/archive/` periodically.
 
 ## Now
 
-- [ ] HTTP choose / reply for `awaiting_choice` / `awaiting_input`
-  - [ ] Bridge: `chooseDriver` / `replyDriver` → `driverChoose` / `driverReply`
-  - [ ] Runs: `ChooseRequest { selected }`, `ReplyRequest { text }`;
-        `chooseRun` / `replyRun` (status-gate + `continueExisting`,
-        same pattern as `approveRun`)
-  - [ ] API: `POST /runs/:id/choose`, `POST /runs/:id/reply` → `respondRun`
-  - [ ] Pause fields: extend `outcomeConfirm` (or sibling) for choice
-        title/detail + ask prompt/detail; persist `choice_options` on run
-        (column or jsonb); widen 202 pause envelope (`choice` / `ask`)
-  - [ ] Resume/step conflict messages → point at choose/reply
-  - [ ] Fixtures + tests: `run-choose` / `run-chat` project wrappers;
-        pause → choose/reply → complete; wrong status 409; invalid
-        selection (hwfl validates option membership)
-  - [ ] Spec: [03-runtime.md](spec/03-runtime.md) §3.2–3.3,
-        [04-api.md](spec/04-api.md) routes + pause envelope
-  - Audit optional: new `human_events` or skip (spans already record
-    `HostHumanChoice` / `HostHumanAsk`); do **not** overload `approve`
 - [ ] Discard / GC stranded warm sandboxes (terminal or dead job still
   holding `sandbox_path`; operator discard API or sweeper)
 - [ ] Phase 3: Users / API keys, caps, GC
@@ -35,6 +18,11 @@ Active work only. Archive completed sections to `log/archive/` periodically.
 
 ## Done
 
+- [x] HTTP choose / reply for `awaiting_choice` / `awaiting_input`
+      (2026-07-19) — Bridge `chooseDriver` / `replyDriver`; Runs
+      `chooseRun` / `replyRun`; `POST …/choose` + `…/reply`; pause
+      fields + `choice_options`; fixtures `run-choose` / `run-chat`;
+      see [log/2026-07.md](log/2026-07.md)
 - [x] `HWFL_SERVER_LLM_DUMP` + hwfl pause status plumbing (2026-07-19) —
   see [log/2026-07.md](log/2026-07.md)
 - [x] Separate test Postgres DB (2026-07-19) —

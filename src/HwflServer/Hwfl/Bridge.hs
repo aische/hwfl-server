@@ -12,8 +12,11 @@ module HwflServer.Hwfl.Bridge
     resumeDriver,
     stepDriver,
     approveDriver,
+    chooseDriver,
+    replyDriver,
     outcomeStatus,
     outcomeConfirm,
+    outcomePauseFields,
     outcomeSummary,
     outcomeHwflRunId,
     outcomeError,
@@ -49,9 +52,11 @@ import Hwfl.Driver
     defaultDriverRunRequest,
     driverApprove,
     driverCheck,
+    driverChoose,
     driverReadMeta,
     driverReadSnapshot,
     driverReadSpans,
+    driverReply,
     driverResume,
     driverRun,
     driverShow,
@@ -70,7 +75,13 @@ import Hwfl.Obs.Redact (redactJson)
 import Hwfl.Obs.Span (spanKindText, spanStatusText)
 import Hwfl.Runtime.Error (renderRuntimeError)
 import Hwfl.Runtime.Eval (StepMode (..))
-import Hwfl.Runtime.Machine (ConfirmRequest (..), MachineStatus (..), PauseReason (..))
+import Hwfl.Runtime.Machine
+  ( AskRequest (..),
+    ChoiceRequest (..),
+    ConfirmRequest (..),
+    MachineStatus (..),
+    PauseReason (..),
+  )
 import Hwfl.Runtime.Snapshot (snapshotToJson)
 import Hwfl.SkillCatalog (SkillCatalog (..))
 import System.Directory (doesFileExist)
@@ -221,17 +232,35 @@ stepDriver = driverStep
 approveDriver :: FilePath -> Text -> Bool -> LlmProvider -> FilePath -> Observer -> IO RunOutcome
 approveDriver = driverApprove
 
+chooseDriver :: FilePath -> Text -> Text -> LlmProvider -> FilePath -> Observer -> IO RunOutcome
+chooseDriver = driverChoose
+
+replyDriver :: FilePath -> Text -> Text -> LlmProvider -> FilePath -> Observer -> IO RunOutcome
+replyDriver = driverReply
+
 outcomeStatus :: RunOutcome -> Text
 outcomeStatus = \case
   OutcomeCompleted {} -> "completed"
   OutcomeFailed {} -> "failed"
   OutcomePaused status _ _ _ -> machineStatusText status
 
+-- | Confirm title/detail only (legacy helper). Prefer 'outcomePauseFields'.
 outcomeConfirm :: RunOutcome -> (Maybe Text, Maybe Text)
-outcomeConfirm = \case
+outcomeConfirm outcome =
+  let (title, detail, _) = outcomePauseFields outcome
+   in (title, detail)
+
+-- | Gate fields for cold GET / HTTP 202: title/detail reuse confirm_* columns;
+-- choice options are separate. Ask prompt maps to title.
+outcomePauseFields :: RunOutcome -> (Maybe Text, Maybe Text, Maybe [Text])
+outcomePauseFields = \case
   OutcomePaused (MsPaused (PauseAwaitingConfirm c)) _ _ _ ->
-    (Just c.crTitle, Just c.crDetail)
-  _ -> (Nothing, Nothing)
+    (Just c.crTitle, Just c.crDetail, Nothing)
+  OutcomePaused (MsPaused (PauseAwaitingChoice c)) _ _ _ ->
+    (Just c.chTitle, Just c.chDetail, Just c.chOptions)
+  OutcomePaused (MsPaused (PauseAwaitingAsk a)) _ _ _ ->
+    (Just a.askPrompt, Just a.askDetail, Nothing)
+  _ -> (Nothing, Nothing, Nothing)
 
 outcomeSummary :: RunOutcome -> Maybe Aeson.Value
 outcomeSummary = \case
