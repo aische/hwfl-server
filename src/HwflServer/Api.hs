@@ -762,6 +762,8 @@ respondRun :: RunResponse -> Handler RunResponse
 respondRun r =
   case r.rrStatus of
     "awaiting_confirm" -> throwPauseResponse r "awaiting_confirm"
+    "awaiting_choice" -> throwPauseResponse r "awaiting_choice"
+    "awaiting_input" -> throwPauseResponse r "awaiting_input"
     "paused" -> throwPauseResponse r "paused"
     _ -> pure r
 

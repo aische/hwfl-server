@@ -177,12 +177,13 @@ resolveModelCatalog globalCatalog projectDir = do
   pure $ if exists then local else globalCatalog
 
 -- | Build a provider. @catalogPath@ is the resolved model catalog file
--- (revision-local override or server global).
-resolveProvider :: FilePath -> Text -> IO (Either Text LlmProvider)
-resolveProvider catalogPath name =
+-- (revision-local override or server global). @dump@ enables llm-simple
+-- request/response JSON under @./dumps@ (process cwd).
+resolveProvider :: FilePath -> Bool -> Text -> IO (Either Text LlmProvider)
+resolveProvider catalogPath dump name =
   case T.toLower name of
     "mock" -> pure (Right mockProvider)
-    "simple" -> mkSimpleProvider catalogPath
+    "simple" -> mkSimpleProvider dump catalogPath
     other ->
       pure $
         Left ("unsupported provider: " <> other <> " (supported: mock, simple)")
@@ -258,6 +259,8 @@ machineStatusText = \case
   MsPaused PauseExplicit -> "paused"
   MsPaused PauseCrashRecovery -> "paused"
   MsPaused (PauseAwaitingConfirm _) -> "awaiting_confirm"
+  MsPaused (PauseAwaitingChoice _) -> "awaiting_choice"
+  MsPaused (PauseAwaitingAsk _) -> "awaiting_input"
   MsDraining -> "running"
 
 parseShowMode :: Maybe Text -> Either Text ShowMode

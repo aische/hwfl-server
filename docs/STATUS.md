@@ -14,22 +14,21 @@ sandboxes for execution, HTTP + SSE over `Hwfl.Driver`. See [idea.md](idea.md).
 
 ## Done recently
 
-- Public-repo hygiene: `license-file: LICENSE`; README / hwfl-reference
-  point at https://github.com/aische/hwfl (sibling path dep, no Hackage)
-- Separate Postgres DB for tests (`hwfl_server_test`); truncate per
-  `withTestDb` so `cabal test` cannot pollute server data
-- Revision file browse: `GET …/revisions/:id/files` + `…/files/*path`
-- Tip-before-teardown; global model catalog; UI gaps; Phase 1–2
+- `HWFL_SERVER_LLM_DUMP` + pause statuses for hwfl choice/ask (compile
+  fix for `mkSimpleProvider`; choose/reply HTTP still open)
+- Public-repo hygiene; separate test Postgres; revision file browse;
+  tip-before-teardown; global model catalog; UI gaps; Phase 1–2
 
 ## Blockers
 
-None.
+None. Existing Postgres volumes need wipe/re-apply for new run statuses
+(`awaiting_choice`, `awaiting_input`) in `runs_status_check`.
 
 ## Next up
 
-1. Discard / GC stranded warm sandboxes (operator discard or sweeper)
-2. Phase 3: Users / API keys, caps, GC
-3. Phase 4 + optional (see TASKS)
+1. HTTP choose / reply (`driverChoose` / `driverReply`) for human gates
+2. Discard / GC stranded warm sandboxes
+3. Phase 3: Users / API keys, caps, GC
 
 ## Deferred
 

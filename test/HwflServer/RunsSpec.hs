@@ -606,7 +606,8 @@ withDb action =
                 cfgSandboxIdleTtlSec = 300,
                 cfgSseHeartbeatSec = 15,
                 cfgWorkerId = "test-worker",
-                cfgModelCatalog = "model-catalog.json"
+                cfgModelCatalog = "model-catalog.json",
+                cfgLlmDump = False
               }
       action cfg db store bus tenantId
 

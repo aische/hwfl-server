@@ -113,7 +113,8 @@ CREATE TABLE runs (
   CONSTRAINT runs_status_check CHECK (
     status IN (
       'queued', 'starting', 'running', 'paused',
-      'awaiting_confirm', 'completed', 'failed', 'cancelled'
+      'awaiting_confirm', 'awaiting_choice', 'awaiting_input',
+      'completed', 'failed', 'cancelled'
     )
   ),
   CONSTRAINT runs_mode_check CHECK (mode IN ('run', 'step')),

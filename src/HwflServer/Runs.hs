@@ -379,6 +379,20 @@ resumeRun cfg db store bus tenant runId = do
                   "awaiting_confirm"
                   "run is awaiting confirm; call approve instead of resume"
               )
+        "awaiting_choice" ->
+          pure $
+            Left
+              ( Conflict
+                  "awaiting_choice"
+                  "run is awaiting choice; choose/reply HTTP not wired yet"
+              )
+        "awaiting_input" ->
+          pure $
+            Left
+              ( Conflict
+                  "awaiting_input"
+                  "run is awaiting input; choose/reply HTTP not wired yet"
+              )
         other ->
           pure $
             Left
@@ -412,6 +426,20 @@ stepRun cfg db store bus tenant runId = do
               ( Conflict
                   "awaiting_confirm"
                   "run is awaiting confirm; call approve instead of step"
+              )
+        "awaiting_choice" ->
+          pure $
+            Left
+              ( Conflict
+                  "awaiting_choice"
+                  "run is awaiting choice; choose/reply HTTP not wired yet"
+              )
+        "awaiting_input" ->
+          pure $
+            Left
+              ( Conflict
+                  "awaiting_input"
+                  "run is awaiting input; choose/reply HTTP not wired yet"
               )
         other ->
           pure $
@@ -788,7 +816,7 @@ executeStart cfg db store bus tenant row rev tipInfo inputs mode = do
       tipArchive
       Nothing
   catalogPath <- resolveModelCatalog cfg.cfgModelCatalog warm.wsProjectDir
-  providerResult <- resolveProvider catalogPath row.rowProviderName
+  providerResult <- resolveProvider catalogPath cfg.cfgLlmDump row.rowProviderName
   case providerResult of
     Left msg -> do
       tearDownSandbox warm.wsRoot
@@ -880,7 +908,7 @@ continueExisting cfg db store bus tenant row drive = do
                     restoreRunStoreArtifacts store warm hid meta snap spans
                   _ -> pure ()
               catalogPath <- resolveModelCatalog cfg.cfgModelCatalog warm.wsProjectDir
-              providerResult <- resolveProvider catalogPath row.rowProviderName
+              providerResult <- resolveProvider catalogPath cfg.cfgLlmDump row.rowProviderName
               case providerResult of
                 Left msg -> do
                   tearDownSandbox warm.wsRoot
@@ -1584,7 +1612,7 @@ listIdleWarmRunsStatement =
     "SELECT id, sandbox_path, hwfl_run_id \
     \FROM runs \
     \WHERE tenant_id = $1 AND deleted_at IS NULL \
-    \AND status IN ('paused','awaiting_confirm') \
+    \AND status IN ('paused','awaiting_confirm','awaiting_choice','awaiting_input') \
     \AND sandbox_path IS NOT NULL AND hwfl_run_id IS NOT NULL \
     \AND updated_at < now() - make_interval(secs => $2)"
     ( (fst >$< E.param (E.nonNullable E.uuid))

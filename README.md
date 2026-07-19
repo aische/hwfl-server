@@ -21,6 +21,7 @@ cp .env.example .env   # or edit .env (gitignored)
 # For provider=simple: put API keys in .env and ensure model-catalog.json
 # exists at HWFL_SERVER_MODEL_CATALOG (default: ./model-catalog.json), or
 # include model-catalog.json in the uploaded workflow revision.
+# Optional: HWFL_SERVER_LLM_DUMP=true writes llm-simple JSON under ./dumps.
 cabal run hwfl-server
 ```
 

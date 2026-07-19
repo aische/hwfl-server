@@ -148,6 +148,7 @@ Reuse hwfl `examples/` as fixtures (path dependency / copied trees).
 | `HWFL_SERVER_AUTH_TOKEN` | Phase A bearer |
 | `HWFL_SERVER_LLM_PROVIDER` | `mock` \| `simple` \| … |
 | `HWFL_SERVER_MODEL_CATALOG` | Global llm-simple catalog path; revision-local `model-catalog.json` overrides |
+| `HWFL_SERVER_LLM_DUMP` | Opt-in llm-simple JSON dumps under `./dumps` (default false) |
 | Provider secrets | Host env / secret store only |
 | `HWFL_SERVER_MAX_CONCURRENT_RUNS` | Worker cap |
 | `HWFL_SERVER_SANDBOX_IDLE_TTL_SEC` | Warm sandbox idle tear-down |

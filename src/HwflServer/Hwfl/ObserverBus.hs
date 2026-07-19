@@ -151,7 +151,8 @@ obsToLive at runId hwflRunId = \case
               [ "status" .= i.piStatus,
                 "message" .= i.piMessage,
                 "confirm_title" .= i.piConfirmTitle,
-                "confirm_detail" .= i.piConfirmDetail
+                "confirm_detail" .= i.piConfirmDetail,
+                "choice_options" .= i.piChoiceOptions
               ]
         }
   ObsFinished i ->

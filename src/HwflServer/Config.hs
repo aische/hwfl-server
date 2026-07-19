@@ -32,7 +32,10 @@ data Config = Config
     cfgWorkerId :: Text,
     -- | Global llm-simple model catalog. Revision-local
     -- @model-catalog.json@ overrides this when present.
-    cfgModelCatalog :: FilePath
+    cfgModelCatalog :: FilePath,
+    -- | Opt-in llm-simple request/response JSON dumps under @./dumps@
+    -- (process cwd). Matches hwfl CLI @--dump@.
+    cfgLlmDump :: Bool
   }
   deriving stock (Eq, Show)
 
@@ -54,6 +57,7 @@ loadConfig = do
   heartbeat <- envOr "HWFL_SERVER_SSE_HEARTBEAT_SEC" "15"
   workerId <- envOr "HWFL_SERVER_WORKER_ID" "worker-1"
   modelCatalog <- envOr "HWFL_SERVER_MODEL_CATALOG" "model-catalog.json"
+  llmDumpRaw <- envOr "HWFL_SERVER_LLM_DUMP" "false"
   let (host, port) = parseBind bind
       localRoots =
         filter (not . null) $
@@ -72,7 +76,8 @@ loadConfig = do
         cfgSandboxIdleTtlSec = readIntOr idleTtl 300,
         cfgSseHeartbeatSec = readIntOr heartbeat 15,
         cfgWorkerId = T.pack workerId,
-        cfgModelCatalog = modelCatalog
+        cfgModelCatalog = modelCatalog,
+        cfgLlmDump = parseBoolOr llmDumpRaw False
       }
 
 envOr :: String -> String -> IO String
@@ -82,6 +87,17 @@ readIntOr :: String -> Int -> Int
 readIntOr s fallback =
   case reads s of
     [(n, "")] -> n
+    _ -> fallback
+
+parseBoolOr :: String -> Bool -> Bool
+parseBoolOr s fallback =
+  case T.toLower (T.pack s) of
+    "true" -> True
+    "1" -> True
+    "yes" -> True
+    "false" -> False
+    "0" -> False
+    "no" -> False
     _ -> fallback
 
 parseBind :: String -> (String, Int)

@@ -4,6 +4,8 @@ Active work only. Archive completed sections to `log/archive/` periodically.
 
 ## Now
 
+- [ ] HTTP choose / reply for `awaiting_choice` / `awaiting_input`
+  (`driverChoose` / `driverReply`)
 - [ ] Discard / GC stranded warm sandboxes (terminal or dead job still
   holding `sandbox_path`; operator discard API or sweeper)
 - [ ] Phase 3: Users / API keys, caps, GC
@@ -17,6 +19,8 @@ Active work only. Archive completed sections to `log/archive/` periodically.
 
 ## Done
 
+- [x] `HWFL_SERVER_LLM_DUMP` + hwfl pause status plumbing (2026-07-19) —
+  see [log/2026-07.md](log/2026-07.md)
 - [x] Separate test Postgres DB (2026-07-19) —
   `hwfl_server_test` + `HwflServer.TestDb`; details in
   [log/archive/tasks-2026-07.md](log/archive/tasks-2026-07.md)
