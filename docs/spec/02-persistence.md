@@ -182,6 +182,7 @@ CREATE TABLE runs (
     status IN (
       'queued', 'starting', 'running', 'paused',
       'awaiting_confirm', 'awaiting_choice', 'awaiting_input',
+      'awaiting_extend',
       'completed', 'failed', 'cancelled'
     )
   ),
@@ -299,6 +300,7 @@ directory, then `driverResume` / `driverApprove` as appropriate.
 
 Never GC blobs still referenced by non-deleted revisions, tips, or runs.
 Never delete a warm sandbox for `running` / `paused` / `awaiting_confirm`
+/ `awaiting_choice` / `awaiting_input` / `awaiting_extend`
 except via explicit TTL policy that checkpoints first.
 
 ---

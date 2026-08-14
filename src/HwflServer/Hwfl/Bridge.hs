@@ -14,6 +14,7 @@ module HwflServer.Hwfl.Bridge
     approveDriver,
     chooseDriver,
     replyDriver,
+    extendDriver,
     outcomeStatus,
     outcomeConfirm,
     outcomePauseFields,
@@ -53,6 +54,7 @@ import Hwfl.Driver
     driverApprove,
     driverCheck,
     driverChoose,
+    driverExtendAgent,
     driverReadMeta,
     driverReadSnapshot,
     driverReadSpans,
@@ -67,16 +69,26 @@ import Hwfl.Driver
   )
 import Hwfl.Eval.Value (Value)
 import Hwfl.Json.Encode (jsonToValue, valueToAeson)
-import Hwfl.Llm.Mock (mockProvider)
+import Hwfl.Llm.Mock (mockProvider, mockProviderWith)
 import Hwfl.Llm.Provider (LlmProvider)
 import Hwfl.Llm.Simple (mkSimpleProvider)
+import Hwfl.Llm.Types
+  ( ChatRequest (..),
+    FinishReason (..),
+    ProviderResult (..),
+    TokenUsage (..),
+    ToolCall (..),
+    ToolSpec (..),
+    Turn (..),
+  )
 import Hwfl.Obs.Observer (Observer)
 import Hwfl.Obs.Redact (redactJson)
 import Hwfl.Obs.Span (spanKindText, spanStatusText)
 import Hwfl.Runtime.Error (renderRuntimeError)
 import Hwfl.Runtime.Eval (StepMode (..))
 import Hwfl.Runtime.Machine
-  ( AskRequest (..),
+  ( AgentExhaustedRequest (..),
+    AskRequest (..),
     ChoiceRequest (..),
     ConfirmRequest (..),
     MachineStatus (..),
@@ -166,18 +178,24 @@ checkProjectPath path = do
 inputsFromJson :: Aeson.Value -> Either Text [(Ident, Value)]
 inputsFromJson = \case
   Aeson.Null -> Right []
-  Aeson.Object o ->
-    Right [(Ident (Key.toText k), jsonToValue v) | (k, v) <- KM.toList o]
+  Aeson.Object o -> traverse decodeField (KM.toList o)
   _ -> Left "inputs must be a JSON object"
+  where
+    decodeField (k, v) = (Ident (Key.toText k),) <$> jsonToValue v
 
 -- | Reject unknown provider names before materializing a sandbox.
 validateProviderName :: Text -> Either Text ()
 validateProviderName name =
   case T.toLower name of
     "mock" -> Right ()
+    "mock-agent" -> Right ()
     "simple" -> Right ()
     other ->
-      Left ("unsupported provider: " <> other <> " (supported: mock, simple)")
+      Left
+        ( "unsupported provider: "
+            <> other
+            <> " (supported: mock, mock-agent, simple)"
+        )
 
 -- | Prefer @projectDir/model-catalog.json@ when present; otherwise the
 -- server-global catalog path.
@@ -194,10 +212,54 @@ resolveProvider :: FilePath -> Bool -> Text -> IO (Either Text LlmProvider)
 resolveProvider catalogPath dump name =
   case T.toLower name of
     "mock" -> pure (Right mockProvider)
+    "mock-agent" -> pure (Right mockAgentLoopProvider)
     "simple" -> mkSimpleProvider dump catalogPath
     other ->
       pure $
-        Left ("unsupported provider: " <> other <> " (supported: mock, simple)")
+        Left
+          ( "unsupported provider: "
+              <> other
+              <> " (supported: mock, mock-agent, simple)"
+          )
+
+-- | Like 'mockProvider', but the first model round issues a tool call when
+-- tools are advertised so @max_rounds@ exhaustion is reachable in tests.
+-- After a tool result is present, it stops with a short text reply.
+mockAgentLoopProvider :: LlmProvider
+mockAgentLoopProvider = mockProviderWith agentLoopReply
+
+agentLoopReply :: ChatRequest -> Either a ProviderResult
+agentLoopReply req =
+  case req.chatTools of
+    tool : _
+      | not (any isToolTurn req.chatTurns) ->
+          Right
+            ProviderResult
+              { prContent = "need tool",
+                prToolCalls =
+                  [ ToolCall
+                      "c1"
+                      tool.tsName
+                      (toolArgs tool.tsName)
+                  ],
+                prUsage = Just (TokenUsage 1 1),
+                prFinishReason = FinishToolCalls
+              }
+    _ ->
+      Right
+        ProviderResult
+          { prContent = "done after extend",
+            prToolCalls = [],
+            prUsage = Just (TokenUsage 1 1),
+            prFinishReason = FinishStop
+          }
+  where
+    isToolTurn = \case
+      TurnTool _ -> True
+      _ -> False
+    toolArgs name
+      | name == "fs_read" = object ["path" .= ("note.txt" :: Text)]
+      | otherwise = object []
 
 runDriver ::
   FilePath ->
@@ -238,6 +300,9 @@ chooseDriver = driverChoose
 replyDriver :: FilePath -> Text -> Text -> LlmProvider -> FilePath -> Observer -> IO RunOutcome
 replyDriver = driverReply
 
+extendDriver :: FilePath -> Text -> Int -> LlmProvider -> FilePath -> Observer -> IO RunOutcome
+extendDriver = driverExtendAgent
+
 outcomeStatus :: RunOutcome -> Text
 outcomeStatus = \case
   OutcomeCompleted {} -> "completed"
@@ -260,13 +325,27 @@ outcomePauseFields = \case
     (Just c.chTitle, Just c.chDetail, Just c.chOptions)
   OutcomePaused (MsPaused (PauseAwaitingAsk a)) _ _ _ ->
     (Just a.askPrompt, Just a.askDetail, Nothing)
+  OutcomePaused (MsPaused (PauseAwaitingAgent r)) _ _ _ ->
+    ( Just ("agent exhausted " <> T.pack (show r.aerRoundsUsed) <> " rounds"),
+      Just ("Suggested: extend by " <> T.pack (show r.aerSuggestedExtra) <> " rounds"),
+      Nothing
+    )
   _ -> (Nothing, Nothing, Nothing)
 
 outcomeSummary :: RunOutcome -> Maybe Aeson.Value
 outcomeSummary = \case
-  OutcomeCompleted val _ _ -> Just (valueToAeson val)
+  OutcomeCompleted val _ _ ->
+    Just $ either (\err -> object ["error" .= err]) id (valueToAeson val)
   OutcomeFailed err _ _ ->
     Just (object ["error" .= renderRuntimeError err])
+  OutcomePaused (MsPaused (PauseAwaitingAgent r)) msg _ _ ->
+    Just $
+      object
+        [ "message" .= msg,
+          "rounds_used" .= r.aerRoundsUsed,
+          "rounds_budget" .= r.aerRoundsBudget,
+          "suggested_extra" .= r.aerSuggestedExtra
+        ]
   OutcomePaused _ msg _ _ -> Just (object ["message" .= msg])
 
 outcomeHwflRunId :: RunOutcome -> Text
@@ -290,6 +369,7 @@ machineStatusText = \case
   MsPaused (PauseAwaitingConfirm _) -> "awaiting_confirm"
   MsPaused (PauseAwaitingChoice _) -> "awaiting_choice"
   MsPaused (PauseAwaitingAsk _) -> "awaiting_input"
+  MsPaused (PauseAwaitingAgent _) -> "awaiting_extend"
   MsDraining -> "running"
 
 parseShowMode :: Maybe Text -> Either Text ShowMode

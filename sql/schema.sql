@@ -115,6 +115,7 @@ CREATE TABLE runs (
     status IN (
       'queued', 'starting', 'running', 'paused',
       'awaiting_confirm', 'awaiting_choice', 'awaiting_input',
+      'awaiting_extend',
       'completed', 'failed', 'cancelled'
     )
   ),

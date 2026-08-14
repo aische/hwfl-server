@@ -78,7 +78,16 @@ ensureAdditiveMigrations :: Db -> IO ()
 ensureAdditiveMigrations db =
   runSession db $
     Session.script
-      "ALTER TABLE runs ADD COLUMN IF NOT EXISTS choice_options jsonb;"
+      "ALTER TABLE runs ADD COLUMN IF NOT EXISTS choice_options jsonb;\
+      \ALTER TABLE runs DROP CONSTRAINT IF EXISTS runs_status_check;\
+      \ALTER TABLE runs ADD CONSTRAINT runs_status_check CHECK (\
+      \  status IN (\
+      \    'queued', 'starting', 'running', 'paused',\
+      \    'awaiting_confirm', 'awaiting_choice', 'awaiting_input',\
+      \    'awaiting_extend',\
+      \    'completed', 'failed', 'cancelled'\
+      \  )\
+      \);"
 
 -- | Wipe tenant-owned tables for hermetic tests. Keeps @tenants@.
 truncateAppTables :: Db -> IO ()

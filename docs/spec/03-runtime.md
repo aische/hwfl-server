@@ -17,6 +17,7 @@ interpreter semantics. Authoritative Driver surface: hwfl
 | Confirm gate | `driverApprove` then continue (see §3.1) |
 | Choice gate | `driverChoose` then continue (see §3.2) |
 | Ask / chat gate | `driverReply` then continue (see §3.3) |
+| Agent round-budget gate | `driverExtendAgent` then continue (see §3.4) |
 | Text inspect | `driverShow` |
 | Cold/warm inspect | `driverReadMeta` / `driverReadSpans` / `driverReadSnapshot` |
 
@@ -52,7 +53,8 @@ awkward, fix hwfl and bump the path dependency.
 
 ### 2.1 Ensure warm
 
-Before `driverRun` / `driverStep` / `driverResume` / `driverApprove`:
+Before `driverRun` / `driverStep` / `driverResume` / `driverApprove` /
+`driverChoose` / `driverReply` / `driverExtendAgent`:
 
 1. If `runs.sandbox_path` exists and directory is valid → reuse.
 2. Else **rehydrate**:
@@ -72,7 +74,7 @@ format.
 | Status | Sandbox |
 | ------ | ------- |
 | `running`, `starting` | Warm |
-| `paused`, `awaiting_confirm` | Warm until idle TTL |
+| `paused`, `awaiting_confirm`, `awaiting_choice`, `awaiting_input`, `awaiting_extend` | Warm until idle TTL |
 | `completed`, `failed`, `cancelled` | Tear down after final archive |
 | Idle past `SANDBOX_IDLE_TTL_SEC` | Checkpoint if needed, tear down, clear `sandbox_path` |
 
@@ -161,7 +163,20 @@ When status is `awaiting_input`:
 Resume/step refuse while awaiting input. Chat UX is a client loop over
 reply gates until the workflow completes (e.g. `/quit`).
 
-### 3.4 Pause field persistence
+### 3.4 Agent extend continuation policy
+
+When status is `awaiting_extend` (hwfl `PauseAwaitingAgent` after
+`max_rounds` exhaustion):
+
+1. Client `POST …/extend` with `{ "extra_rounds": N }` (`N` must be a
+   positive integer).
+2. Worker calls `driverExtendAgent` with the same Observer wiring;
+   continues until next pause/complete/fail.
+
+Do **not** overload `resume` or `approve`. Resume/step refuse while
+awaiting extend.
+
+### 3.5 Pause field persistence
 
 On `OutcomePaused`, persist gate metadata on the run row for cold GET /
 HTTP 202 (not only SSE):
@@ -171,15 +186,16 @@ HTTP 202 (not only SSE):
 | `awaiting_confirm` | confirm title/detail | — |
 | `awaiting_choice` | choice title/detail | `choice_options` |
 | `awaiting_input` | ask prompt → title, detail | — |
-
-Today only confirm fills `confirm_*` via `outcomeConfirm`; choice/ask
-must be extended when wiring choose/reply HTTP.
+| `awaiting_extend` | exhausted title/detail | `outcome_summary` rounds fields |
 
 ---
 
 ## 4. LLM providers and secrets
 
-- Construct `LlmProvider` in the server (`Mock`, `Simple`, …).
+- Construct `LlmProvider` in the server (`mock`, `mock-agent`, `simple`).
+  `mock-agent` is a deterministic loop: first round issues a tool call when
+  tools are advertised, then stops after a tool result (for `max_rounds` /
+  `awaiting_extend` tests).
 - API keys only in server env / secret store — never in revision trees or
   request bodies.
 - Model catalog for `simple`:
@@ -206,5 +222,6 @@ must be extended when wiring choose/reply HTTP.
 ## 6. Error codes (stable strings)
 
 `check_failed`, `parse_failed`, `run_failed`, `paused`,
-`awaiting_confirm`, `stale_project`, `not_found`, `conflict`,
+`awaiting_confirm`, `awaiting_choice`, `awaiting_input`,
+`awaiting_extend`, `stale_project`, `not_found`, `conflict`,
 `unauthorized`, `sandbox_violation`, `rehydrate_failed`.

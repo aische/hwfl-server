@@ -18,6 +18,10 @@ Active work only. Archive completed sections to `log/archive/` periodically.
 
 ## Done
 
+- [x] HTTP extend for `awaiting_extend` + hwfl JSON `Either` (2026-08-14)
+      — Bridge `inputsFromJson` / `valueToAeson` / `extendDriver`;
+      `POST …/extend`; schema CHECK; fixture `run-extend`; see
+      [log/2026-08.md](log/2026-08.md)
 - [x] HTTP choose / reply for `awaiting_choice` / `awaiting_input`
       (2026-07-19) — Bridge `chooseDriver` / `replyDriver`; Runs
       `chooseRun` / `replyRun`; `POST …/choose` + `…/reply`; pause

@@ -166,7 +166,7 @@ See [spec/00-overview.md](spec/00-overview.md) §2 and [log/2026-07.md](log/2026
 
 | Topic | Decision |
 | ----- | -------- |
-| Warm sandbox vs always rehydrate | Warm while paused / awaiting_confirm; tear down on finish or idle TTL |
+| Warm sandbox vs always rehydrate | Warm while paused / human gates; tear down on finish or idle TTL |
 | Nested `meta.invoke` in run list | Parent artifacts only in v1 |
 | First auth model | Shared bearer + default tenant (Phase A) |
 | Promote subject → Workflow | Post-v1 |

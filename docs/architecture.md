@@ -94,7 +94,8 @@ depends on a half-deleted temp directory.
   (idle TTL)   tear down sandbox
 ```
 
-- **Warm while** `paused` or `awaiting_confirm` (and briefly while `running`).
+- **Warm while** `paused`, `awaiting_confirm`, `awaiting_choice`,
+  `awaiting_input`, or `awaiting_extend` (and briefly while `running`).
 - **Tear down** on terminal status, or when idle past TTL → next continue
   rehydrates from last checkpoint + pinned revision + workspace tip.
 - One active hwfl machine per run; scale by more workers / sandboxes.

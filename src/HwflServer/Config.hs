@@ -24,7 +24,7 @@ data Config = Config
     -- | Absolute/relative roots allowed for @source=local_path@ revision import.
     -- Empty means local_path is disabled.
     cfgLocalImportRoots :: [FilePath],
-    -- | Tear down warm sandboxes idle longer than this (paused / awaiting_confirm).
+    -- | Tear down warm sandboxes idle longer than this (paused / human gates).
     cfgSandboxIdleTtlSec :: Int,
     -- | SSE heartbeat interval.
     cfgSseHeartbeatSec :: Int,

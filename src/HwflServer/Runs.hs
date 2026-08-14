@@ -5,6 +5,7 @@ module HwflServer.Runs
     ApproveRequest (..),
     ChooseRequest (..),
     ReplyRequest (..),
+    ExtendRequest (..),
     RunResponse (..),
     RunError (..),
     CreateRunResult (..),
@@ -16,6 +17,7 @@ module HwflServer.Runs
     approveRun,
     chooseRun,
     replyRun,
+    extendRun,
     getRunMeta,
     getRunSpans,
     getRunSnapshot,
@@ -71,6 +73,7 @@ import HwflServer.Hwfl.Bridge
     readRedactedSnapshotJson,
     readSpansJson,
     replyDriver,
+    extendDriver,
     resolveModelCatalog,
     resolveProvider,
     resumeDriver,
@@ -175,6 +178,15 @@ newtype ReplyRequest = ReplyRequest
 instance FromJSON ReplyRequest where
   parseJSON = withObject "ReplyRequest" $ \o ->
     ReplyRequest <$> o .: "text"
+
+newtype ExtendRequest = ExtendRequest
+  { erExtraRounds :: Int
+  }
+  deriving stock (Eq, Show)
+
+instance FromJSON ExtendRequest where
+  parseJSON = withObject "ExtendRequest" $ \o ->
+    ExtendRequest <$> o .: "extra_rounds"
 
 data RunResponse = RunResponse
   { rrId :: UUID,
@@ -421,6 +433,13 @@ resumeRun cfg db store bus tenant runId = do
                   "awaiting_input"
                   "run is awaiting input; call reply instead of resume"
               )
+        "awaiting_extend" ->
+          pure $
+            Left
+              ( Conflict
+                  "awaiting_extend"
+                  "run is awaiting agent extend; call extend instead of resume"
+              )
         other ->
           pure $
             Left
@@ -469,6 +488,13 @@ stepRun cfg db store bus tenant runId = do
                   "awaiting_input"
                   "run is awaiting input; call reply instead of step"
               )
+        "awaiting_extend" ->
+          pure $
+            Left
+              ( Conflict
+                  "awaiting_extend"
+                  "run is awaiting agent extend; call extend instead of step"
+              )
         other ->
           pure $
             Left
@@ -515,6 +541,13 @@ approveRun cfg db store bus tenant runId req actorLabel = do
                     insertApproveEventStatement
               continueExisting cfg db store bus tenant row $ \ws hid' provider catalog obs ->
                 approveDriver ws hid' req.arYes provider catalog obs
+        "awaiting_extend" ->
+          pure $
+            Left
+              ( Conflict
+                  "awaiting_extend"
+                  "run is awaiting agent extend; call extend instead of approve"
+              )
         other ->
           pure $
             Left
@@ -557,6 +590,13 @@ chooseRun cfg db store bus tenant runId req = do
             _ ->
               continueExisting cfg db store bus tenant row $ \ws hid provider catalog obs ->
                 chooseDriver ws hid req.crSelected provider catalog obs
+        "awaiting_extend" ->
+          pure $
+            Left
+              ( Conflict
+                  "awaiting_extend"
+                  "run is awaiting agent extend; call extend instead of choose"
+              )
         other ->
           pure $
             Left
@@ -585,6 +625,13 @@ replyRun cfg db store bus tenant runId req = do
         "awaiting_input" ->
           continueExisting cfg db store bus tenant row $ \ws hid provider catalog obs ->
             replyDriver ws hid req.rrText provider catalog obs
+        "awaiting_extend" ->
+          pure $
+            Left
+              ( Conflict
+                  "awaiting_extend"
+                  "run is awaiting agent extend; call extend instead of reply"
+              )
         other ->
           pure $
             Left
@@ -592,6 +639,42 @@ replyRun cfg db store bus tenant runId req = do
                   "conflict"
                   ("cannot reply to run in status " <> other)
               )
+
+extendRun ::
+  Config ->
+  Db ->
+  BlobStore ->
+  ObserverBus ->
+  TenantId ->
+  UUID ->
+  ExtendRequest ->
+  IO (Either RunError RunResponse)
+extendRun cfg db store bus tenant runId req
+  | req.erExtraRounds <= 0 =
+      pure $
+        Left
+          ( ValidationError
+              "invalid_extend"
+              "extra_rounds must be a positive integer"
+          )
+  | otherwise = do
+      mRow <-
+        runSession db $
+          Session.statement (unTenantId tenant, runId) getRunStatement
+      case mRow of
+        Nothing -> pure (Left RunNotFound)
+        Just row ->
+          case row.rowStatus of
+            "awaiting_extend" ->
+              continueExisting cfg db store bus tenant row $ \ws hid provider catalog obs ->
+                extendDriver ws hid req.erExtraRounds provider catalog obs
+            other ->
+              pure $
+                Left
+                  ( Conflict
+                      "conflict"
+                      ("cannot extend run in status " <> other)
+                  )
 
 executeQueuedStart ::
   Config ->
@@ -1725,7 +1808,7 @@ listIdleWarmRunsStatement =
     "SELECT id, sandbox_path, hwfl_run_id \
     \FROM runs \
     \WHERE tenant_id = $1 AND deleted_at IS NULL \
-    \AND status IN ('paused','awaiting_confirm','awaiting_choice','awaiting_input') \
+    \AND status IN ('paused','awaiting_confirm','awaiting_choice','awaiting_input','awaiting_extend') \
     \AND sandbox_path IS NOT NULL AND hwfl_run_id IS NOT NULL \
     \AND updated_at < now() - make_interval(secs => $2)"
     ( (fst >$< E.param (E.nonNullable E.uuid))

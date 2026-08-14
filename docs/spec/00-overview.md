@@ -22,7 +22,7 @@ interpreter.
 
 | Topic | Decision |
 | ----- | -------- |
-| Sandbox | **Warm** while paused / awaiting_confirm; tear down on terminal finish or idle TTL; rehydrate from DB/blobs when cold |
+| Sandbox | **Warm** while paused / awaiting_confirm / awaiting_choice / awaiting_input / awaiting_extend; tear down on terminal finish or idle TTL; rehydrate from DB/blobs when cold |
 | Nested `meta.invoke` | **Parent artifacts only** in v1 (not top-level Runs) |
 | Auth (MVP) | Shared **bearer token** + single **default tenant** |
 | Promote subject → Workflow | **Post-v1** |

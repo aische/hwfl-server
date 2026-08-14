@@ -11,6 +11,8 @@ where
 import Control.Monad.IO.Class (liftIO)
 import Data.Aeson (FromJSON (..), ToJSON (..), encode, object, withObject, (.:), (.=))
 import Data.Aeson qualified as Aeson
+import Data.Aeson.Key qualified as Key
+import Data.Aeson.KeyMap qualified as KM
 import Data.ByteString (ByteString)
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
@@ -32,6 +34,7 @@ import HwflServer.Runs
     ChooseRequest (..),
     CreateRunRequest (..),
     CreateRunResult (..),
+    ExtendRequest (..),
     ReplyRequest (..),
     RunError,
     RunResponse,
@@ -207,6 +210,7 @@ type RunsApi =
                     :<|> "approve" :> ReqBody '[JSON] ApproveRequest :> Post '[JSON] RunResponse
                     :<|> "choose" :> ReqBody '[JSON] ChooseRequest :> Post '[JSON] RunResponse
                     :<|> "reply" :> ReqBody '[JSON] ReplyRequest :> Post '[JSON] RunResponse
+                    :<|> "extend" :> ReqBody '[JSON] ExtendRequest :> Post '[JSON] RunResponse
                     :<|> "meta" :> Get '[JSON] Aeson.Value
                     :<|> "spans"
                       :> QueryParam "name_prefix" Text
@@ -623,6 +627,7 @@ runsServer env authHeader =
         :<|> approveH
         :<|> chooseH
         :<|> replyH
+        :<|> extendH
         :<|> metaH
         :<|> spansH
         :<|> snapshotH
@@ -714,6 +719,22 @@ runsServer env authHeader =
             Left err -> throwRunError err
             Right r -> respondRun r
 
+        extendH req = do
+          requireAuth env authHeader
+          result <-
+            liftIO $
+              Runs.extendRun
+                env.envConfig
+                env.envDb
+                env.envBlobStore
+                env.envObserverBus
+                env.envTenantId
+                runId
+                req
+          case result of
+            Left err -> throwRunError err
+            Right r -> respondRun r
+
         metaH = do
           requireAuth env authHeader
           result <-
@@ -785,6 +806,7 @@ type RunsApi'sTail =
              :<|> "approve" :> ReqBody '[JSON] ApproveRequest :> Post '[JSON] RunResponse
              :<|> "choose" :> ReqBody '[JSON] ChooseRequest :> Post '[JSON] RunResponse
              :<|> "reply" :> ReqBody '[JSON] ReplyRequest :> Post '[JSON] RunResponse
+             :<|> "extend" :> ReqBody '[JSON] ExtendRequest :> Post '[JSON] RunResponse
              :<|> "meta" :> Get '[JSON] Aeson.Value
              :<|> "spans"
                :> QueryParam "name_prefix" Text
@@ -804,6 +826,7 @@ respondRun r =
     "awaiting_confirm" -> throwPauseResponse r "awaiting_confirm"
     "awaiting_choice" -> throwPauseResponse r "awaiting_choice"
     "awaiting_input" -> throwPauseResponse r "awaiting_input"
+    "awaiting_extend" -> throwPauseResponse r "awaiting_extend"
     "paused" -> throwPauseResponse r "paused"
     _ -> pure r
 
@@ -834,7 +857,8 @@ throwPauseResponse r code =
                       peRunId = show r.rrId,
                       peConfirm = pauseConfirm r code,
                       peChoice = pauseChoice r code,
-                      peAsk = pauseAsk r code
+                      peAsk = pauseAsk r code,
+                      peExtend = pauseExtend r code
                     },
                 prRun = r
               },
@@ -855,6 +879,10 @@ pauseMessage r code =
     "awaiting_input" ->
       case r.rrConfirmTitle of
         Just prompt -> "awaiting input: " <> prompt
+        Nothing -> fromMaybe code r.rrErrorMessage
+    "awaiting_extend" ->
+      case r.rrConfirmTitle of
+        Just title -> "awaiting extend: " <> title
         Nothing -> fromMaybe code r.rrErrorMessage
     _ ->
       case (r.rrConfirmTitle, r.rrErrorMessage) of
@@ -896,6 +924,25 @@ pauseAsk r = \case
         }
   _ -> Nothing
 
+pauseExtend :: RunResponse -> Text -> Maybe ExtendBody
+pauseExtend r = \case
+  "awaiting_extend" ->
+    Just
+      ExtendBody
+        { extRoundsUsed = jsonIntField "rounds_used" r.rrOutcomeSummary,
+          extRoundsBudget = jsonIntField "rounds_budget" r.rrOutcomeSummary,
+          extSuggestedExtra = jsonIntField "suggested_extra" r.rrOutcomeSummary
+        }
+  _ -> Nothing
+
+jsonIntField :: Text -> Maybe Aeson.Value -> Int
+jsonIntField name = \case
+  Just (Aeson.Object o) ->
+    case KM.lookup (Key.fromText name) o of
+      Just (Aeson.Number n) -> round n
+      _ -> 0
+  _ -> 0
+
 data ConfirmBody = ConfirmBody
   { cbTitle :: Text,
     cbDetail :: Text
@@ -929,13 +976,29 @@ data AskBody = AskBody
 instance ToJSON AskBody where
   toJSON a = object ["prompt" .= a.abPrompt, "detail" .= a.abDetail]
 
+data ExtendBody = ExtendBody
+  { extRoundsUsed :: Int,
+    extRoundsBudget :: Int,
+    extSuggestedExtra :: Int
+  }
+  deriving stock (Eq, Show)
+
+instance ToJSON ExtendBody where
+  toJSON e =
+    object
+      [ "rounds_used" .= e.extRoundsUsed,
+        "rounds_budget" .= e.extRoundsBudget,
+        "suggested_extra" .= e.extSuggestedExtra
+      ]
+
 data PauseError = PauseError
   { peCode :: Text,
     peMessage :: Text,
     peRunId :: String,
     peConfirm :: Maybe ConfirmBody,
     peChoice :: Maybe ChoiceBody,
-    peAsk :: Maybe AskBody
+    peAsk :: Maybe AskBody,
+    peExtend :: Maybe ExtendBody
   }
   deriving stock (Eq, Show)
 
@@ -949,6 +1012,7 @@ instance ToJSON PauseError where
         ++ maybe [] (\c -> ["confirm" .= c]) e.peConfirm
         ++ maybe [] (\c -> ["choice" .= c]) e.peChoice
         ++ maybe [] (\a -> ["ask" .= a]) e.peAsk
+        ++ maybe [] (\x -> ["extend" .= x]) e.peExtend
 
 data PauseResponse = PauseResponse
   { prOk :: Bool,

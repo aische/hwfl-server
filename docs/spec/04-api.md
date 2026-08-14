@@ -86,6 +86,7 @@ tip browse is control-plane read of stored archives, not live sandbox FS.
 | POST | `/runs/:run_id/approve` | `driverApprove` (+ continue) | 1 |
 | POST | `/runs/:run_id/choose` | `driverChoose` (+ continue); body `{ "selected" }` | 1 |
 | POST | `/runs/:run_id/reply` | `driverReply` (+ continue); body `{ "text" }` | 1 |
+| POST | `/runs/:run_id/extend` | `driverExtendAgent` (+ continue); body `{ "extra_rounds" }` | 1 |
 | GET | `/runs/:run_id/show` | `driverShow` or stored text | 1 |
 | GET | `/runs/:run_id/spans` | stored / warm `driverReadSpans` | 1 |
 | GET | `/runs/:run_id/snapshot` | **redacted** only | 1 |
@@ -117,7 +118,7 @@ tip browse is control-plane read of stored archives, not live sandbox FS.
 
 ### Pause / human gates
 
-See [03-runtime.md](03-runtime.md) §3.1–3.3. On pause statuses the API
+See [03-runtime.md](03-runtime.md) §3.1–3.4. On pause statuses the API
 returns `202` with `code` matching run status and a gate envelope:
 
 | Status | Body fields (suggested) |
@@ -125,6 +126,7 @@ returns `202` with `code` matching run status and a gate envelope:
 | `awaiting_confirm` | `confirm: { title, detail }` |
 | `awaiting_choice` | `choice: { title, detail, options }` |
 | `awaiting_input` | `ask: { prompt, detail }` |
+| `awaiting_extend` | `extend: { rounds_used, rounds_budget, suggested_extra }` |
 
 `GET /runs/:id` should expose the same gate fields once persisted.
 
@@ -183,8 +185,8 @@ where applicable). Heartbeat every N seconds.
 }
 ```
 
-Choice / ask pauses use the same envelope shape with `choice` or `ask`
-instead of `confirm` (see pause table above).
+Choice / ask / extend pauses use the same envelope shape with `choice`,
+`ask`, or `extend` instead of `confirm` (see pause table above).
 
 ---
 

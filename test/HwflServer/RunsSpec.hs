@@ -25,12 +25,14 @@ import HwflServer.Runs
     ChooseRequest (..),
     CreateRunRequest (..),
     CreateRunResult (..),
+    ExtendRequest (..),
     ReplyRequest (..),
     RunError (..),
     RunResponse (..),
     approveRun,
     chooseRun,
     createAndStartRun,
+    extendRun,
     getRun,
     getRunMeta,
     getRunShow,
@@ -475,6 +477,125 @@ spec = describe "runs (Postgres)" $ do
       case resumed of
         Left (Conflict "awaiting_choice" msg) ->
           T.isInfixOf "call choose" msg `shouldBe` True
+        other -> expectationFailure ("expected conflict, got: " <> show other)
+
+  it "pauses on agent max_rounds, then extend completes" $
+    withDb $ \cfg db store bus tenantId -> do
+      (wid, rid, wsid) <- setupWorkflow cfg db store tenantId "run-extend" "extend-demo"
+      paused <-
+        expectSync
+          =<< createAndStartRun
+            cfg
+            db
+            store
+            bus
+            tenantId
+            CreateRunRequest
+              { crrWorkflowId = wid,
+                crrWorkflowRevisionId = Just rid,
+                crrWorkspaceId = wsid,
+                crrWorkspaceTipId = Nothing,
+                crrInputs = object [],
+                crrMode = "run",
+                crrProvider = "mock-agent",
+                crrSkipCheck = False,
+                crrCost = False,
+                crrAsync = False,
+                crrClientRequestId = Nothing
+              }
+      rrStatus paused `shouldBe` "awaiting_extend"
+      rrConfirmTitle paused `shouldBe` Just "agent exhausted 1 rounds"
+      rrSandboxPath paused `shouldSatisfy` (/= Nothing)
+      case rrOutcomeSummary paused of
+        Just (Object o) -> do
+          KM.lookup (Key.fromText "rounds_used") o `shouldBe` Just (Number 1)
+          KM.lookup (Key.fromText "rounds_budget") o `shouldBe` Just (Number 1)
+          KM.lookup (Key.fromText "suggested_extra") o `shouldBe` Just (Number 1)
+        other -> expectationFailure ("expected extend summary, got: " <> show other)
+      extended <-
+        extendRun
+          cfg
+          db
+          store
+          bus
+          tenantId
+          (rrId paused)
+          (ExtendRequest 4)
+      case extended of
+        Left err -> expectationFailure ("extend: " <> show err)
+        Right done -> do
+          rrStatus done `shouldBe` "completed"
+          rrSandboxPath done `shouldBe` Nothing
+
+  it "rejects extra_rounds <= 0 without changing status" $
+    withDb $ \cfg db store bus tenantId -> do
+      (wid, rid, wsid) <- setupWorkflow cfg db store tenantId "run-extend" "extend-invalid"
+      paused <-
+        expectSync
+          =<< createAndStartRun
+            cfg
+            db
+            store
+            bus
+            tenantId
+            CreateRunRequest
+              { crrWorkflowId = wid,
+                crrWorkflowRevisionId = Just rid,
+                crrWorkspaceId = wsid,
+                crrWorkspaceTipId = Nothing,
+                crrInputs = object [],
+                crrMode = "run",
+                crrProvider = "mock-agent",
+                crrSkipCheck = False,
+                crrCost = False,
+                crrAsync = False,
+                crrClientRequestId = Nothing
+              }
+      bad <-
+        extendRun
+          cfg
+          db
+          store
+          bus
+          tenantId
+          (rrId paused)
+          (ExtendRequest 0)
+      case bad of
+        Left (ValidationError "invalid_extend" _) -> pure ()
+        other -> expectationFailure ("expected invalid_extend, got: " <> show other)
+      still <- getRun db tenantId (rrId paused)
+      case still of
+        Right r -> rrStatus r `shouldBe` "awaiting_extend"
+        Left err -> expectationFailure ("get run: " <> show err)
+
+  it "rejects resume while awaiting extend" $
+    withDb $ \cfg db store bus tenantId -> do
+      (wid, rid, wsid) <- setupWorkflow cfg db store tenantId "run-extend" "extend-resume"
+      paused <-
+        expectSync
+          =<< createAndStartRun
+            cfg
+            db
+            store
+            bus
+            tenantId
+            CreateRunRequest
+              { crrWorkflowId = wid,
+                crrWorkflowRevisionId = Just rid,
+                crrWorkspaceId = wsid,
+                crrWorkspaceTipId = Nothing,
+                crrInputs = object [],
+                crrMode = "run",
+                crrProvider = "mock-agent",
+                crrSkipCheck = False,
+                crrCost = False,
+                crrAsync = False,
+                crrClientRequestId = Nothing
+              }
+      resumed <- resumeRun cfg db store bus tenantId (rrId paused)
+      case resumed of
+        Left (Conflict "awaiting_extend" msg) ->
+          T.isInfixOf "call extend" msg `shouldBe` True
         other -> expectationFailure ("expected conflict, got: " <> show other)
 
   it "rejects resume while awaiting confirm" $
