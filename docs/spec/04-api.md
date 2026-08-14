@@ -71,6 +71,8 @@ Failure: `{ "ok": false, "error": { "code": "check_failed", "message": "…", "d
 
 Workflow `fs.*` still runs only inside the sandbox during execution;
 tip browse is control-plane read of stored archives, not live sandbox FS.
+To fetch files written during a warm pause, use
+`GET /runs/:run_id/workspace` (does not promote a tip).
 
 ---
 
@@ -91,6 +93,7 @@ tip browse is control-plane read of stored archives, not live sandbox FS.
 | GET | `/runs/:run_id/spans` | stored / warm `driverReadSpans` | 1 |
 | GET | `/runs/:run_id/snapshot` | **redacted** only | 1 |
 | GET | `/runs/:run_id/meta` | meta | 1 |
+| GET | `/runs/:run_id/workspace` | live warm sandbox tar (omit `.hwfl/`); 409 if cold | 1 |
 | GET | `/runs/:run_id/events` | **SSE** live | 2 |
 
 ### `POST /runs` request
@@ -167,7 +170,7 @@ where applicable). Heartbeat every N seconds.
 | Wrong tenant / forbidden | 403 |
 | Unknown id | 404 |
 | Check failed | 422 (or 400 + `check_failed`) |
-| Conflict (e.g. approve when not awaiting) | 409 |
+| Conflict (e.g. approve when not awaiting; `sandbox_not_warm`) | 409 |
 | Queued / paused awaiting client | 202 |
 | Success | 200 |
 | Provider/runtime failure | 502 / 500 + `run_failed` |

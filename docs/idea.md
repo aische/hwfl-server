@@ -112,6 +112,7 @@ Users must be able to:
 - Watch live events (spans, progress, pause with confirm title/detail,
   finished)
 - Inspect run history: status, results, spans, redacted snapshot/show
+- Download the live sandbox workspace while a run is warm / paused
 - See which workflow revision and workspace tip a run used
 
 Auth-gated; no cross-user access to workflows, workspaces, or runs.

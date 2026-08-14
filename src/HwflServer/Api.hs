@@ -222,6 +222,7 @@ type RunsApi =
                       :> QueryParam "mode" Text
                       :> QueryParam "filter" Text
                       :> Get '[PlainText] Text
+                    :<|> "workspace" :> Get '[OctetStream] ByteString
                 )
        )
 
@@ -632,6 +633,7 @@ runsServer env authHeader =
         :<|> spansH
         :<|> snapshotH
         :<|> showH
+        :<|> workspaceH
       where
         getRunH = do
           requireAuth env authHeader
@@ -796,6 +798,18 @@ runsServer env authHeader =
             Left err -> throwRunError err
             Right text -> pure text
 
+        workspaceH = do
+          requireAuth env authHeader
+          result <-
+            liftIO $
+              Runs.getRunWorkspaceArchive
+                env.envDb
+                env.envTenantId
+                runId
+          case result of
+            Left err -> throwRunError err
+            Right bytes -> pure bytes
+
 type RunsApi'sTail =
   ReqBody '[JSON] CreateRunRequest :> Post '[JSON] RunResponse
     :<|> Get '[JSON] [RunResponse]
@@ -818,6 +832,7 @@ type RunsApi'sTail =
                :> QueryParam "mode" Text
                :> QueryParam "filter" Text
                :> Get '[PlainText] Text
+             :<|> "workspace" :> Get '[OctetStream] ByteString
          )
 
 respondRun :: RunResponse -> Handler RunResponse

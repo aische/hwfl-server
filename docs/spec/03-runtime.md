@@ -97,7 +97,16 @@ before tip pack likewise leaves the warm root on disk. Operator discard
 / GC of stranded sandboxes is separate from tip lifecycle (tips stay
 until explicit tip GC).
 
-### 2.4 Concurrency
+### 2.4 Live workspace download
+
+`GET /runs/:run_id/workspace` packs the warm sandbox workspace with the
+same omit-`.hwfl/` filter as terminal tip archive. It is **read-only**:
+no BlobStore write, no `workspace_tip_id` / `current_tip_id` change.
+If `sandbox_path` is missing or the directory is gone (terminal tear-down
+or idle TTL), return `409 sandbox_not_warm` and point the client at
+`GET /workspaces/:id/download`.
+
+### 2.5 Concurrency
 
 - One active driver invocation per run.
 - No second active job for the same `run_id` (DB unique partial index).

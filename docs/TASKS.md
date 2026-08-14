@@ -18,6 +18,10 @@ Active work only. Archive completed sections to `log/archive/` periodically.
 
 ## Done
 
+- [x] `GET /runs/:id/workspace` live warm sandbox download (2026-08-14)
+      — read-only pack omit `.hwfl/`; does not promote tips; 409
+      `sandbox_not_warm` when cold; fixture `run-write-ask`; see
+      [log/2026-08.md](log/2026-08.md)
 - [x] HTTP extend for `awaiting_extend` + hwfl JSON `Either` (2026-08-14)
       — Bridge `inputsFromJson` / `valueToAeson` / `extendDriver`;
       `POST …/extend`; schema CHECK; fixture `run-extend`; see

@@ -38,6 +38,7 @@ import HwflServer.Runs
     getRunShow,
     getRunSnapshot,
     getRunSpans,
+    getRunWorkspaceArchive,
     replyRun,
     resumeRun,
     stepRun,
@@ -148,6 +149,66 @@ spec = describe "runs (Postgres)" $ do
             map aePath entries `shouldContain` ["agent-out.txt"]
             any (T.isPrefixOf ".hwfl" . T.pack . aePath) entries
               `shouldBe` False
+      cold <- getRunWorkspaceArchive db tenantId (rrId run)
+      case cold of
+        Left (Conflict "sandbox_not_warm" _) -> pure ()
+        other -> expectationFailure ("expected sandbox_not_warm, got: " <> show other)
+
+  it "downloads live warm workspace without promoting a tip" $
+    withDb $ \cfg db store bus tenantId -> do
+      (wid, rid, wsid) <- setupWorkflow cfg db store tenantId "run-write-ask" "write-ask-demo"
+      paused <-
+        expectSync
+          =<< createAndStartRun
+            cfg
+            db
+            store
+            bus
+            tenantId
+            CreateRunRequest
+              { crrWorkflowId = wid,
+                crrWorkflowRevisionId = Just rid,
+                crrWorkspaceId = wsid,
+                crrWorkspaceTipId = Nothing,
+                crrInputs = object [],
+                crrMode = "run",
+                crrProvider = "mock",
+                crrSkipCheck = False,
+                crrCost = False,
+                crrAsync = False,
+                crrClientRequestId = Nothing
+              }
+      rrStatus paused `shouldBe` "awaiting_input"
+      rrSandboxPath paused `shouldSatisfy` (/= Nothing)
+      wsBefore <- getWorkspace db tenantId wsid
+      case wsBefore of
+        Left err -> expectationFailure ("workspace: " <> show err)
+        Right d -> wdCurrentTipId d `shouldBe` Nothing
+      live <- getRunWorkspaceArchive db tenantId (rrId paused)
+      case live of
+        Left err -> expectationFailure ("live workspace: " <> show err)
+        Right archive -> case listArchiveEntries archive of
+          Left err -> expectationFailure ("list archive: " <> show err)
+          Right entries -> do
+            map aePath entries `shouldContain` ["agent-out.txt"]
+            any (T.isPrefixOf ".hwfl" . T.pack . aePath) entries
+              `shouldBe` False
+      wsAfter <- getWorkspace db tenantId wsid
+      case wsAfter of
+        Left err -> expectationFailure ("workspace after download: " <> show err)
+        Right d -> wdCurrentTipId d `shouldBe` Nothing
+      replied <-
+        replyRun
+          cfg
+          db
+          store
+          bus
+          tenantId
+          (rrId paused)
+          (ReplyRequest "/quit")
+      case replied of
+        Left err -> expectationFailure ("reply: " <> show err)
+        Right done -> rrStatus done `shouldBe` "completed"
 
   it "result tip parents the start tip and preserves tip files" $
     withDb $ \cfg db store bus tenantId -> do

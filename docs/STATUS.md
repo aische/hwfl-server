@@ -16,6 +16,8 @@ sandboxes for execution, HTTP + SSE over `Hwfl.Driver`. See [idea.md](idea.md).
 
 - Tracked hwfl JSON `Either` encode/decode and `PauseAwaitingAgent`:
   HTTP `extend` for `awaiting_extend`; `mock-agent` provider for CI
+- `GET /runs/:id/workspace`: read-only pack of the warm sandbox
+  (no tip promotion); 409 `sandbox_not_warm` when cold
 - HTTP choose / reply: Bridge + Runs + API; pause fields /
   `choice_options`; fixtures `run-choose` / `run-chat`
 - Pause statuses for choice/ask; SSE `choice_options`; resume/step

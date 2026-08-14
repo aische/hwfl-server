@@ -22,6 +22,7 @@ module HwflServer.Runs
     getRunSpans,
     getRunSnapshot,
     getRunShow,
+    getRunWorkspaceArchive,
     executeQueuedStart,
     tearDownIdleSandboxes,
   )
@@ -818,6 +819,37 @@ getRunShow cfg db store tenant runId mMode mFilter =
         pure $ case result of
           Left msg -> Left (DriverFailed "not_found" msg)
           Right text -> Right text
+
+-- | Pack the live warm workspace (omitting @.hwfl/@). Does not create a tip
+-- or change @workspace_tip_id@ / @current_tip_id@. Cold / torn-down runs
+-- have no live tree — use the workspace tip download instead.
+getRunWorkspaceArchive ::
+  Db ->
+  TenantId ->
+  UUID ->
+  IO (Either RunError BS.ByteString)
+getRunWorkspaceArchive db tenant runId = do
+  mRow <-
+    runSession db $
+      Session.statement (unTenantId tenant, runId) getRunStatement
+  case mRow of
+    Nothing -> pure (Left RunNotFound)
+    Just row ->
+      case row.rowSandboxPath of
+        Nothing -> pure sandboxNotWarm
+        Just path -> do
+          let workspace = T.unpack path </> "workspace"
+          exists <- doesDirectoryExist workspace
+          if not exists
+            then pure sandboxNotWarm
+            else Right <$> packWorkspaceTipArchive workspace
+  where
+    sandboxNotWarm =
+      Left
+        ( Conflict
+            "sandbox_not_warm"
+            "run sandbox is not warm; download the workspace current tip instead"
+        )
 
 --------------------------------------------------------------------------------
 -- Internals
